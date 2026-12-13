@@ -1,0 +1,64 @@
+.panel {
+  background-color: var(--card-bg, #262421);
+  border: 1px solid var(--border-color, #3d3935);
+  border-radius: 0.5rem;
+  padding: 1.25rem;
+}
+
+.heading {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-weight: 600;
+  color: var(--text-muted, #9e9b97);
+  padding-bottom: 0.5rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border-color, #3d3935);
+}
+
+.emptyText {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--text-muted, #9e9b97);
+}
+
+.list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background-color: var(--input-bg, #312e2b);
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.25rem;
+}
+
+.name {
+  font-weight: 500;
+}
+
+.actionBtn {
+  background-color: var(--accent, #629924);
+  color: #ffffff;
+  padding: 0.25rem 0.75rem;
+  border: none;
+  border-radius: 0.25rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+
+  &:hover:not(:disabled) {
+    background-color: var(--accent-hover, #73b32b);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
