@@ -1,12 +1,14 @@
 'use client';
 
-import { useSocket } from '@/context/SocketContext';
 import { Invitation } from '@/types/chess';
 import styles from './page.module.scss';
 
-export default function InvitationList({ invitations }: { invitations: Invitation[] }) {
-  const { send } = useSocket();
+interface InvitationListProps {
+  invitations: Invitation[];
+  onAccept: (inviteId: string, from: string) => void;
+}
 
+export default function InvitationList({ invitations, onAccept }: InvitationListProps) {
   return (
     <section className={styles.panel}>
       <h2 className={styles.heading}>Challenge Invitations</h2>
@@ -18,7 +20,7 @@ export default function InvitationList({ invitations }: { invitations: Invitatio
             <li key={inv.inviteId} className={styles.item}>
               <span className={styles.name}>{inv.from}</span>
               <button
-                onClick={() => send('ACCEPT_CHALLENGE', { inviteId: inv.inviteId, from: inv.from })}
+                onClick={() => onAccept(inv.inviteId, inv.from)}
                 className={styles.actionBtn}
               >
                 Accept Challenge

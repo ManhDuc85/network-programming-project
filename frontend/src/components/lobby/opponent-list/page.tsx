@@ -1,11 +1,14 @@
 'use client';
 
 import { useState } from 'react';
-import { useSocket } from '@/context/SocketContext';
 import styles from './page.module.scss';
 
-export default function OpponentList({ opponents }: { opponents: string[] }) {
-  const { send } = useSocket();
+interface OpponentListProps {
+  opponents: string[];
+  onChallenge: (target: string) => void;
+}
+
+export default function OpponentList({ opponents, onChallenge }: OpponentListProps) {
   const [sentTo, setSentTo] = useState<string | null>(null);
 
   return (
@@ -22,7 +25,7 @@ export default function OpponentList({ opponents }: { opponents: string[] }) {
                 disabled={sentTo === name}
                 onClick={() => {
                   setSentTo(name);
-                  send('SEND_CHALLENGE', { target: name });
+                  onChallenge(name);
                 }}
                 className={styles.actionBtn}
               >

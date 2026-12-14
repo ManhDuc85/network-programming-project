@@ -2,17 +2,53 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useSocket } from '@/context/SocketContext';
+import { useRouter } from 'next/navigation';
+import { sendTcpCommand } from '@/app/actions/serverActions';
 import styles from './page.module.scss';
 
 export default function LoginPage() {
-  const { send, statusBanner } = useSocket();
+  const router = useRouter();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    send('LOGIN', { username: username.trim(), password });
+    setError('');
+    setLoading(true);
+
+    try {
+      let sessionId = localStorage.getItem('tabSessionId');
+      if (!sessionId) {
+        sessionId = crypto.randomUUID();
+        localStorage.setItem('tabSessionId', sessionId);
+      }
+
+      const trimmedUser = username.trim();
+      const res = await sendTcpCommand(sessionId, 'LOGIN', {
+        username: trimmedUser,
+        password,
+      });
+
+      if (!res.ok) {
+        setError(res.rawResponse || res.error || 'Failed to send LOGIN command.');
+        return;
+      }
+
+      // Parse "101 Success Login successful <score> <rank>"
+      const parts = (res.rawResponse || '').trim().split(/\s+/);
+      const score = parts[4] ?? '500';
+      const rank = parts[5] ?? '1';
+
+      localStorage.setItem('username', trimmedUser);
+      localStorage.setItem('score', score);
+      localStorage.setItem('rank', rank);
+
+      router.push('/');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -20,15 +56,7 @@ export default function LoginPage() {
       <div className={styles.card}>
         <h1 className={styles.title}>♞ Chess Arena — Login</h1>
 
-        {statusBanner && (
-          <p
-            className={`${styles.statusBanner} ${
-              statusBanner.type === 'error' ? styles.error : styles.success
-            }`}
-          >
-            {statusBanner.text}
-          </p>
-        )}
+        {error && <p className={`${styles.statusBanner} ${styles.error}`}>{error}</p>}
 
         <form onSubmit={handleSubmit} className={styles.form}>
           <input
@@ -47,8 +75,8 @@ export default function LoginPage() {
             className={styles.input}
             required
           />
-          <button type="submit" className={styles.submitBtn}>
-            Login
+          <button type="submit" className={styles.submitBtn} disabled={loading}>
+            {loading ? 'Logging in...' : 'Login'}
           </button>
         </form>
 
