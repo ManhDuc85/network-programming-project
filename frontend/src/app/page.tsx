@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { sendTcpCommand } from '@/app/actions/serverActions';
 import { Invitation } from '@/types/chess';
 import styles from './page.module.scss';
-import OpponentList from '@/components/lobby/opponent-list/page';
+import OpponentList, { Opponent } from '@/components/lobby/opponent-list/page';
 import InvitationList from '@/components/lobby/invitations-list/page';
 
 function getSessionId(): string {
@@ -21,7 +21,7 @@ export default function HomePage() {
   const router = useRouter();
   const [username, setUsername] = useState<string | null>(null);
   const [checkedAuth, setCheckedAuth] = useState(false);
-  const [opponents, setOpponents] = useState<string[] | null>(null);
+  const [opponents, setOpponents] = useState<Opponent[] | null>(null);
   const [invitations, setInvitations] = useState<Invitation[] | null>(null);
   const [statusBanner, setStatusBanner] = useState<{
     text: string;
@@ -50,6 +50,32 @@ export default function HomePage() {
       return;
     }
 
+    if (command === 'GET_PLAYERS') {
+      // Strip any invisible null bytes (\0) returned by the C buffer
+      const raw = (res.rawResponse || '').replace(/\0/g, '');
+      const payload = raw.replace(/^200\s+Success\s*/, '').trim();
+
+      if (!payload) {
+        setOpponents([]);
+      } 
+      else {
+        // Use parseInt() instead of Number() so trailing characters never produce NaN
+        const parsedList: Opponent[] = payload
+          .split(';')
+          .map((entry) => {
+            const [u, r, s] = entry.split(',').map((item) => item.trim());
+            return {
+              username: u,
+              rank: parseInt(r, 10) || 0,
+              score: parseInt(s, 10) || 0,
+            };
+          })
+          .filter((p) => Boolean(p.username));
+
+        setOpponents(parsedList);
+      }
+    }
+
     if (res.rawResponse) {
       setStatusBanner({ text: res.rawResponse, type: 'success' });
     }
@@ -60,6 +86,7 @@ export default function HomePage() {
     localStorage.removeItem('username');
     localStorage.removeItem('score');
     localStorage.removeItem('rank');
+    localStorage.removeItem('tabSessionId');
     router.replace('/login');
   };
 
@@ -85,7 +112,7 @@ export default function HomePage() {
       )}
 
       <div className={styles.actions}>
-        <button onClick={() => handleCommand('GET_OPPONENTS')} className={styles.primaryBtn}>
+        <button onClick={() => handleCommand('GET_PLAYERS')} className={styles.primaryBtn}>
           Get Opponent List
         </button>
         <button onClick={() => handleCommand('GET_INVITATIONS')} className={styles.primaryBtn}>
@@ -97,9 +124,12 @@ export default function HomePage() {
         {opponents !== null && (
           <OpponentList
             opponents={opponents}
+            currentUser={username}
+            onClose={() => setOpponents(null)}
             onChallenge={(target) => handleCommand('SEND_CHALLENGE', { target })}
           />
         )}
+
         {invitations !== null && (
           <InvitationList
             invitations={invitations}

@@ -1,14 +1,10 @@
-/* Group members:
-+ Tran Ha Tuan Minh - 20235978
-+ Pham Do Manh Duc - 20235917
-*/
-
-//server.c
+// server.c
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <time.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -18,6 +14,7 @@
 #define MAX_USERNAME_LENGTH 30
 #define MAX_PASSWORD_LENGTH 30
 #define ACCOUNT_FILE "player_list.txt"
+#define LOG_FILE "log.txt"
 
 typedef struct player {
     char username[MAX_USERNAME_LENGTH + 2];
@@ -30,6 +27,26 @@ typedef struct player {
 
 player *player_list = NULL;
 pthread_mutex_t player_mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+// Logging
+void write_log(const char *function_name, const char *user_value, const char *result_code) {
+    pthread_mutex_lock(&log_mutex);
+    FILE *file = fopen(LOG_FILE, "a");
+    if (file != NULL) {
+        time_t now = time(NULL);
+        struct tm tm_info;
+        localtime_r(&now, &tm_info); // POSIX time
+
+        char time_str[30];
+        strftime(time_str, sizeof(time_str), "[%d/%m/%Y %H:%M:%S]", &tm_info);
+
+        fprintf(file, "%s $ %s $ %s $ %s\n", time_str, function_name ? function_name : "", user_value ? user_value : "", result_code ? result_code : "");
+        fflush(file);
+        fclose(file);
+    }
+    pthread_mutex_unlock(&log_mutex);
+}
 
 // read character by character
 ssize_t read_line(int sock, char *buffer, size_t max_len) {
@@ -83,7 +100,6 @@ int send_message(int sock, const char *message) {
     return 0;
 }
 
-
 // find player
 player *find_player(const char *username) {
     player *curr = player_list;
@@ -96,18 +112,18 @@ player *find_player(const char *username) {
     return NULL;
 }
 
-
-// calculate rank
-int compute_rank(int score) {
+// calculate rank based on list position (head = rank 1)
+int get_player_rank(player *target) {
     int rank = 1;
     player *curr = player_list;
     while (curr != NULL) {
-        if ((curr -> score) > score) {
-            rank++;
+        if (curr == target) {
+            return rank;
         }
-        curr = curr -> next;
+        rank++;
+        curr = curr->next;
     }
-    return rank;
+    return -1;
 }
 
 // split linked list into 2 half
@@ -203,7 +219,6 @@ void load_accounts() {
     printf("Accounts loaded successfully.\n");
 }
 
-
 // register player
 int register_player(const char *username, const char *password, int score) {
     player *new_player = malloc(sizeof(player));
@@ -237,9 +252,8 @@ void *handle_client(void *arg) {
     int client_sock = *(int *)arg;
     free(arg);
 
-    // buffer and response
     char buffer[BUFFER_SIZE];
-    char response[BUFFER_SIZE];
+    char response[BUFFER_SIZE + 20];
     player *logged_in_player = NULL;
     printf("Client connected\n");
 
@@ -255,22 +269,25 @@ void *handle_client(void *arg) {
         }
         else if (n == -2) {
             printf("Client request is too long\n");
+            write_log("REQUEST", "Request too long", "-ERR");
             continue;
         }
 
         char command[20];
         if (sscanf(buffer, "%19s", command) != 1) {
+            write_log("UNKNOWN", buffer, "-ERR");
             send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
             continue;
         }
 
-        //register
+        // REGISTER
         if (strcmp(command, "REGISTER") == 0) {
             char username[MAX_USERNAME_LENGTH + 1];
             char password[MAX_PASSWORD_LENGTH + 1];
             int score = 500;
             int count = sscanf(buffer, "%19s %30s %30s", command, username, password);
             if (count != 3) {
+                write_log("REGISTER", buffer, "-ERR");
                 send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
                 continue;
             }
@@ -278,26 +295,29 @@ void *handle_client(void *arg) {
             pthread_mutex_lock(&player_mutex);
             if (find_player(username) != NULL) {
                 pthread_mutex_unlock(&player_mutex);
+                write_log("REGISTER", username, "-ERR");
                 send_message(client_sock, "110 Failure Username already exist\r\n");
                 continue;
             }
             if (!register_player(username, password, score)) {
                 pthread_mutex_unlock(&player_mutex);
+                write_log("REGISTER", username, "-ERR");
                 send_message(client_sock, "111 Failure Registration failed\r\n");
                 continue;
             }
 
             pthread_mutex_unlock(&player_mutex);
+            write_log("REGISTER", username, "+OK");
             send_message(client_sock, "100 Success Registration successful\r\n");
         }
 
-
-        //login
+        // LOGIN
         else if (strcmp(command, "LOGIN") == 0) {
             char username[MAX_USERNAME_LENGTH + 1];
             char password[MAX_PASSWORD_LENGTH + 1];
             int count = sscanf(buffer, "%19s %30s %30s", command, username, password);
             if (count != 3) {
+                write_log("LOGIN", buffer, "-ERR");
                 send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
                 continue;
             }
@@ -306,52 +326,119 @@ void *handle_client(void *arg) {
             player *curr = find_player(username);
             if (curr == NULL) {
                 pthread_mutex_unlock(&player_mutex);
+                write_log("LOGIN", username, "-ERR");
                 send_message(client_sock, "013 Failure Account does not exist\r\n");
                 continue;
             }
             if (strcmp(curr -> password, password) != 0) {
                 pthread_mutex_unlock(&player_mutex);
+                write_log("LOGIN", username, "-ERR");
                 send_message(client_sock, "112 Failure Incorrect password\r\n");
                 continue;
             }
             if (logged_in_player != NULL && curr -> is_logged_in == client_sock) {
                 pthread_mutex_unlock(&player_mutex);
+                write_log("LOGIN", username, "-ERR");
                 send_message(client_sock, "012 Failure Account already logged in\r\n");
                 continue;
             }
             if (curr -> is_logged_in != -1 && curr -> is_logged_in != client_sock) {
                 pthread_mutex_unlock(&player_mutex);
+                write_log("LOGIN", username, "-ERR");
                 send_message(client_sock, "113 Failure Account already logged in on a different session\r\n");
                 continue;
             }
-            
 
             curr -> is_logged_in = client_sock;
             logged_in_player = curr;
-            int rank = compute_rank(curr -> score);
+            int rank = get_player_rank(curr);
             int score = curr -> score;
             pthread_mutex_unlock(&player_mutex);
 
+            write_log("LOGIN", username, "+OK");
             snprintf(response, sizeof(response), "101 Success Login successful %d %d\r\n", score, rank);
             send_message(client_sock, response);
         }
 
-
-        //log out
+        // LOGOUT
         else if (strcmp(command, "LOGOUT") == 0) {
             pthread_mutex_lock(&player_mutex);
             if (logged_in_player == NULL) {
                 pthread_mutex_unlock(&player_mutex);
+                write_log("LOGOUT", "", "-ERR");
                 send_message(client_sock, "011 Failure Client not logged in\r\n");
                 continue;
             }
 
+            char logged_out_user[MAX_USERNAME_LENGTH + 1];
+            strcpy(logged_out_user, logged_in_player->username);
+
             logged_in_player -> is_logged_in = -1;
             logged_in_player = NULL;
             pthread_mutex_unlock(&player_mutex);
+
+            write_log("LOGOUT", logged_out_user, "+OK");
             send_message(client_sock, "102 Success Logout successful\r\n");
         }
+
+        // GET_PLAYERS
+        else if (strcmp(command, "GET_PLAYERS") == 0) {
+            pthread_mutex_lock(&player_mutex);
+            if (logged_in_player == NULL) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("GET_PLAYERS", "", "-ERR");
+                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                continue;
+            }
+
+            int my_rank = get_player_rank(logged_in_player);
+            char requester[MAX_USERNAME_LENGTH + 1];
+            strcpy(requester, logged_in_player->username);
+
+            char payload[BUFFER_SIZE];
+            payload[0] = '\0';
+            int first = 1;
+
+            int rank = 1;
+            player *curr = player_list;
+            while (curr != NULL) {
+                // 10 ranks up and 10 ranks down (max 21 players total)
+                if ((rank >= my_rank - 10) && (rank <= my_rank + 10)) {
+                    char entry[128];
+                    snprintf(entry, sizeof(entry), "%s%s,%d,%d", first ? "" : ";", curr->username, rank, curr->score);
+
+                    // Ensure we do not overflow payload buffer
+                    if (strlen(payload) + strlen(entry) < sizeof(payload) - 1) {
+                        strcat(payload, entry);
+                        first = 0;
+                    }
+                }
+                rank++;
+                curr = curr->next;
+            }
+
+            pthread_mutex_unlock(&player_mutex);
+
+            write_log("GET_PLAYERS", requester, "+OK");
+            snprintf(response, sizeof(response), "200 Success %s\r\n", payload);
+            send_message(client_sock, response);
+        }
+        else {
+            write_log("UNKNOWN", command, "-ERR");
+            send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+        }
     }
+
+    // Client disconnected abruptly
+    pthread_mutex_lock(&player_mutex);
+    if (logged_in_player != NULL) {
+        write_log("DISCONNECT", logged_in_player->username, "+OK");
+        logged_in_player -> is_logged_in = -1;
+        logged_in_player -> is_in_match = 0;
+        logged_in_player = NULL;
+    }
+    pthread_mutex_unlock(&player_mutex);
+
     close(client_sock);
     return NULL;
 }
@@ -427,6 +514,3 @@ int main(int argc, char *argv[]) {
     close(server_sock);
     return EXIT_SUCCESS;
 }
-
-
-
