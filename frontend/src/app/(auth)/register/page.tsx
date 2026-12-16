@@ -2,42 +2,71 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useSocket } from '@/context/SocketContext';
+import { useRouter } from 'next/navigation';
+import { sendTcpCommand } from '@/app/actions/serverActions';
 import styles from './page.module.scss';
 
 export default function RegisterPage() {
-  const { send, statusBanner } = useSocket();
+  const router = useRouter();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
-  const [localError, setLocalError] = useState('');
+  const [banner, setBanner] = useState<{ text: string; type: 'error' | 'success' } | null>(null);
+  const [loading, setLoading] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLocalError('');
+    setBanner(null);
+
     if (password !== confirm) {
-      setLocalError('Passwords do not match.');
+      setBanner({ text: 'Passwords do not match.', type: 'error' });
       return;
     }
-    send('REGISTER', { username: username.trim(), password });
-  };
 
-  const activeBanner = localError
-    ? { text: localError, type: 'error' as const }
-    : statusBanner;
+    setLoading(true);
+    try {
+      let sessionId = localStorage.getItem('tabSessionId');
+      if (!sessionId) {
+        sessionId = crypto.randomUUID();
+        localStorage.setItem('tabSessionId', sessionId);
+      }
+
+      const res = await sendTcpCommand(sessionId, 'REGISTER', {
+        username: username.trim(),
+        password,
+      });
+
+      if (!res.ok) {
+        setBanner({
+          text: res.rawResponse || res.error || 'Registration failed.',
+          type: 'error',
+        });
+        return;
+      }
+
+      setBanner({
+        text: res.rawResponse || '100 Success Registration successful',
+        type: 'success',
+      });
+
+      setTimeout(() => router.push('/login'), 800);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
     <main className={styles.container}>
       <div className={styles.card}>
         <h1 className={styles.title}>♞ Create Account</h1>
 
-        {activeBanner && (
+        {banner && (
           <p
             className={`${styles.statusBanner} ${
-              activeBanner.type === 'error' ? styles.error : styles.success
+              banner.type === 'error' ? styles.error : styles.success
             }`}
           >
-            {activeBanner.text}
+            {banner.text}
           </p>
         )}
 
@@ -66,8 +95,8 @@ export default function RegisterPage() {
             className={styles.input}
             required
           />
-          <button type="submit" className={styles.submitBtn}>
-            Register
+          <button type="submit" className={styles.submitBtn} disabled={loading}>
+            {loading ? 'Registering...' : 'Register'}
           </button>
         </form>
 
