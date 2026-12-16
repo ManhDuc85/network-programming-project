@@ -35,6 +35,8 @@ export async function sendTcpCommand(
     wireMessage = `LOGOUT\r\n`;
   } else if (command === 'GET_PLAYERS') {
     wireMessage = `GET_PLAYERS\r\n`;
+  } else if (command === 'GET_CHALLENGES') {
+    wireMessage = `GET_CHALLENGES\r\n`;
   } else if (command === 'CHALLENGE' || command === 'SEND_CHALLENGE') {
     wireMessage = `CHALLENGE ${args.target}\r\n`;
   } else if (command === 'CHALLENGE_ACCEPT' || command === 'ACCEPT_CHALLENGE') {
@@ -63,7 +65,7 @@ export async function sendTcpCommand(
   const code = rawResponse.slice(0, 3);
 
   // Success response codes
-  const successCodes = ['100', '101', '102', '200', '201', '202', '203', '300', '301'];
+  const successCodes = ['100', '101', '102', '200', '201', '202', '203', '204', '300', '301'];
 
   return {
     ok: successCodes.includes(code),

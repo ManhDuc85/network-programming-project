@@ -1,6 +1,13 @@
-export interface Invitation {
-  inviteId: string;
-  from: string;
+export interface Challenge {
+  username: string;
+  rank: number;
+  score: number;
+}
+
+export interface Opponent {
+  username: string;
+  rank: number;
+  score: number;
 }
 
 export interface MatchState {
