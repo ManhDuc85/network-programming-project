@@ -13,8 +13,15 @@
 #define BUFFER_SIZE 5001
 #define MAX_USERNAME_LENGTH 30
 #define MAX_PASSWORD_LENGTH 30
+#define MAX_CHALLENGES 999
 #define ACCOUNT_FILE "player_list.txt"
 #define LOG_FILE "log.txt"
+#define CHALLENGE_TTL_SEC 600 // 10 minutes
+
+typedef struct {
+    char challenger[MAX_USERNAME_LENGTH + 2];
+    time_t created_at;
+} ChallengeInvite;
 
 typedef struct player {
     char username[MAX_USERNAME_LENGTH + 2];
@@ -22,12 +29,44 @@ typedef struct player {
     int score;
     int is_logged_in;
     int is_in_match;
+    ChallengeInvite incoming_challenges[MAX_CHALLENGES];
+    int incoming_count;
     struct player *next;
 } player;
+
+typedef struct match {
+    int match_id;
+    char white_user[MAX_USERNAME_LENGTH + 2];
+    char black_user[MAX_USERNAME_LENGTH + 2];
+    int is_white_turn; // 1 = white's turn, 0 = black's turn
+    struct match *next;
+} match;
 
 player *player_list = NULL;
 pthread_mutex_t player_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+match *match_list = NULL;
+int next_match_id = 1;
+
+// Create and register a new active match (caller must hold player_mutex)
+match *create_match(const char *player1, const char *player2) {
+    match *m = malloc(sizeof(match));
+
+    m->match_id = next_match_id++;
+    // Randomly assign White and Black
+    if (rand() % 2 == 0) {
+        strcpy(m->white_user, player1);
+        strcpy(m->black_user, player2);
+    } else {
+        strcpy(m->white_user, player2);
+        strcpy(m->black_user, player1);
+    }
+    m->is_white_turn = 1;
+    m->next = match_list;
+    match_list = m;
+    return m;
+}
 
 // Logging
 void write_log(const char *function_name, const char *user_value, const char *result_code) {
@@ -110,6 +149,76 @@ player *find_player(const char *username) {
         curr = curr -> next;
     }
     return NULL;
+}
+
+// Prune expired challenges from player's incoming list
+void prune_expired_challenges(player *p) {
+    time_t now = time(NULL);
+    int write_idx = 0;
+
+    for (int i = 0; i < p->incoming_count; i++) {
+        if (difftime(now, p->incoming_challenges[i].created_at) < CHALLENGE_TTL_SEC) {
+            if (write_idx != i) {
+                p->incoming_challenges[write_idx] = p->incoming_challenges[i];
+            }
+            write_idx++;
+        }
+    }
+    p->incoming_count = write_idx;
+}
+
+// Check if target has an active (non-expired) challenge from challenger
+int has_challenge_from(player *target, const char *challenger) {
+    prune_expired_challenges(target);
+    for (int i = 0; i < target->incoming_count; i++) {
+        if (strcmp(target->incoming_challenges[i].challenger, challenger) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Add a timestamped challenge to target's inbox
+int add_challenge(player *target, const char *challenger) {
+    prune_expired_challenges(target);
+    if (target->incoming_count >= MAX_CHALLENGES) {
+        return 0;
+    }
+    strcpy(target->incoming_challenges[target->incoming_count].challenger, challenger);
+    target->incoming_challenges[target->incoming_count].created_at = time(NULL);
+    target->incoming_count++;
+    return 1;
+}
+
+// Remove a single challenger from target's inbox (used on reject / logout / disconnect)
+int remove_challenge(player *target, const char *challenger) {
+    prune_expired_challenges(target);
+    for (int i = 0; i < target->incoming_count; i++) {
+        if (strcmp(target->incoming_challenges[i].challenger, challenger) == 0) {
+            int remaining = target->incoming_count - i - 1;
+            if (remaining > 0) {
+                memmove(&target->incoming_challenges[i],
+                        &target->incoming_challenges[i + 1],
+                        remaining * sizeof(ChallengeInvite));
+            }
+            target->incoming_count--;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Flush target's inbox and remove any outgoing challenges they sent to others
+void clear_player_challenges(const char *username) {
+    player *curr = player_list;
+    while (curr != NULL) {
+        if (strcmp(curr->username, username) == 0) {
+            curr->incoming_count = 0;
+        } else {
+            remove_challenge(curr, username);
+        }
+        curr = curr->next;
+    }
 }
 
 // calculate rank based on list position (head = rank 1)
@@ -210,6 +319,7 @@ void load_accounts() {
         new_player -> score = score;
         new_player -> is_logged_in = -1;
         new_player -> is_in_match = 0;
+        new_player -> incoming_count = 0;
         new_player -> next = player_list;
         player_list = new_player;
     }
@@ -373,6 +483,7 @@ void *handle_client(void *arg) {
             char logged_out_user[MAX_USERNAME_LENGTH + 1];
             strcpy(logged_out_user, logged_in_player->username);
 
+            clear_player_challenges(logged_out_user);
             logged_in_player -> is_logged_in = -1;
             logged_in_player = NULL;
             pthread_mutex_unlock(&player_mutex);
@@ -423,6 +534,272 @@ void *handle_client(void *arg) {
             snprintf(response, sizeof(response), "200 Success %s\r\n", payload);
             send_message(client_sock, response);
         }
+
+        // CHALLENGE
+        else if (strcmp(command, "CHALLENGE") == 0){
+            char target_name[MAX_USERNAME_LENGTH + 1];
+            int count = sscanf(buffer, "%19s %30s", command, target_name);
+            if (count != 2) {
+                write_log("CHALLENGE", buffer, "-ERR");
+                send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+                continue;
+            }
+
+            pthread_mutex_lock(&player_mutex);
+            if (logged_in_player == NULL) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE", target_name, "-ERR");
+                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                continue;
+            }
+
+            if (logged_in_player->is_in_match) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE", target_name, "-ERR");
+                send_message(client_sock, "014 Failure Account already in a match\r\n");
+                continue;
+            }
+
+            if (strcmp(logged_in_player->username, target_name) == 0) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE", target_name, "-ERR");
+                send_message(client_sock, "211 Failure Client challenged themselves\r\n");
+                continue;
+            }
+
+            player *target = find_player(target_name);
+            if (target == NULL) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE", target_name, "-ERR");
+                send_message(client_sock, "013 Failure Account does not exist\r\n");
+                continue;
+            }
+
+            if (target->is_logged_in == -1) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE", target_name, "-ERR");
+                send_message(client_sock, "016 Failure Target not logged in\r\n");
+                continue;
+            }
+
+            if (has_challenge_from(target, logged_in_player->username)) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE", target_name, "-ERR");
+                send_message(client_sock, "212 Failure Client already has a pending challenge to target\r\n");
+                continue;
+            }
+
+            // Store challenge in target's incoming list
+            add_challenge(target, logged_in_player->username);
+            int target_sock = target->is_logged_in;
+            char challenger_name[MAX_USERNAME_LENGTH + 1];
+            strcpy(challenger_name, logged_in_player->username);
+
+            pthread_mutex_unlock(&player_mutex);
+
+            write_log("CHALLENGE", target_name, "+OK");
+            send_message(client_sock, "201 Success Challenge sent successful\r\n");
+
+            char push_msg[BUFFER_SIZE];
+            snprintf(push_msg, sizeof(push_msg), "221 Server Push %s\r\n", challenger_name);
+            send_message(target_sock, push_msg);
+        }
+
+        // GET_CHALLENGES
+        else if (strcmp(command, "GET_CHALLENGES") == 0) {
+            pthread_mutex_lock(&player_mutex);
+            if (logged_in_player == NULL) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("GET_CHALLENGES", "", "-ERR");
+                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                continue;
+            }
+
+            prune_expired_challenges(logged_in_player);
+
+            char requester[MAX_USERNAME_LENGTH + 1];
+            strcpy(requester, logged_in_player->username);
+
+            char payload[BUFFER_SIZE];
+            payload[0] = '\0';
+            int first = 1;
+
+            for (int i = 0; i < logged_in_player->incoming_count; i++) {
+                const char *challenger_name = logged_in_player->incoming_challenges[i].challenger;
+                player *challenger = find_player(challenger_name);
+                if (challenger == NULL) {
+                    continue;
+                }
+
+                char entry[128];
+                snprintf(entry, sizeof(entry), "%s%s",
+                         first ? "" : ";", challenger->username);
+
+                if (strlen(payload) + strlen(entry) < sizeof(payload) - 1) {
+                    strcat(payload, entry);
+                    first = 0;
+                }
+            }
+
+            pthread_mutex_unlock(&player_mutex);
+
+            write_log("GET_CHALLENGES", requester, "+OK");
+            snprintf(response, sizeof(response), "200 Success %s\r\n", payload);
+            send_message(client_sock, response);
+        }
+
+        // CHALLENGE_REJECT
+        else if (strcmp(command, "CHALLENGE_REJECT") == 0) {
+            char challenger_name[MAX_USERNAME_LENGTH + 1];
+            int count = sscanf(buffer, "%19s %30s", command, challenger_name);
+            if (count != 2) {
+                write_log("CHALLENGE_REJECT", buffer, "-ERR");
+                send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+                continue;
+            }
+
+            pthread_mutex_lock(&player_mutex);
+
+            // Client must be logged in
+            if (logged_in_player == NULL) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE_REJECT", challenger_name, "-ERR");
+                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                continue;
+            }
+
+            player *challenger = find_player(challenger_name);
+            if (challenger == NULL) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE_REJECT", challenger_name, "-ERR");
+                send_message(client_sock, "013 Failure Account does not exist\r\n");
+                continue;
+            }
+
+            // Remove active (non-expired) invitation; fail with 213 if missing or expired
+            if (!remove_challenge(logged_in_player, challenger_name)) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE_REJECT", challenger_name, "-ERR");
+                send_message(client_sock, "213 Failure Challenge expired or invalid\r\n");
+                continue;
+            }
+
+            // Copy client name and challenger socket (if still online) before unlocking
+            char client_name[MAX_USERNAME_LENGTH + 1];
+            strcpy(client_name, logged_in_player->username);
+            int challenger_sock = challenger->is_logged_in;
+
+            pthread_mutex_unlock(&player_mutex);
+
+            // Confirm to rejecting client (203)
+            write_log("CHALLENGE_REJECT", challenger_name, "+OK");
+            send_message(client_sock, "203 Success Challenge reject successful\r\n");
+
+            // Push rejection notice to original challenger if still connected (223)
+            if (challenger_sock != -1) {
+                char push_msg[BUFFER_SIZE];
+                snprintf(push_msg, sizeof(push_msg), "223 Server Push %s\r\n", client_name);
+                send_message(challenger_sock, push_msg);
+            }
+        }
+
+        // CHALLENGE_ACCEPT <challenger>
+        else if (strcmp(command, "CHALLENGE_ACCEPT") == 0) {
+            char challenger_name[MAX_USERNAME_LENGTH + 1];
+            int count = sscanf(buffer, "%19s %30s", command, challenger_name);
+            if (count != 2) {
+                write_log("CHALLENGE_ACCEPT", buffer, "-ERR");
+                send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+                continue;
+            }
+
+            pthread_mutex_lock(&player_mutex);
+
+            // Client must be logged in
+            if (logged_in_player == NULL) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
+                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                continue;
+            }
+
+            // Client must not already be in a match
+            if (logged_in_player->is_in_match) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
+                send_message(client_sock, "014 Failure Account already in a match\r\n");
+                continue;
+            }
+
+            // Challenger account must exist
+            player *challenger = find_player(challenger_name);
+            if (challenger == NULL) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
+                send_message(client_sock, "013 Failure Account does not exist\r\n");
+                continue;
+            }
+
+            // Invitation must exist and not be expired
+            if (!has_challenge_from(logged_in_player, challenger_name)) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
+                send_message(client_sock, "213 Failure Challenge expired or invalid\r\n");
+                continue;
+            }
+
+            // Challenger must still be online and not in another match
+            if (challenger->is_logged_in == -1) {
+                remove_challenge(logged_in_player, challenger_name);
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
+                send_message(client_sock, "213 Failure Challenge expired or invalid\r\n");
+                continue;
+            }
+            if (challenger->is_in_match) {
+                remove_challenge(logged_in_player, challenger_name);
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
+                send_message(client_sock, "014 Failure Account already in a match\r\n");
+                continue;
+            }
+
+            // Create match, mark both players in-match, and flush their challenge lists
+            match *new_match = create_match(challenger->username, logged_in_player->username);
+
+            logged_in_player->is_in_match = 1;
+            challenger->is_in_match = 1;
+            clear_player_challenges(logged_in_player->username);
+            clear_player_challenges(challenger->username);
+
+            int match_id = new_match->match_id;
+            int challenger_sock = challenger->is_logged_in;
+            char target_name[MAX_USERNAME_LENGTH + 1];
+            char white_user[MAX_USERNAME_LENGTH + 1];
+            char black_user[MAX_USERNAME_LENGTH + 1];
+            strcpy(target_name, logged_in_player->username);
+            strcpy(white_user, new_match->white_user);
+            strcpy(black_user, new_match->black_user);
+
+            pthread_mutex_unlock(&player_mutex);
+
+            write_log("CHALLENGE_ACCEPT", challenger_name, "+OK");
+
+            // Confirm acceptance to target (202)
+            snprintf(response, sizeof(response), "202 Challenge accept successful %d\r\n", match_id);
+            send_message(client_sock, response);
+
+            // Notify challenger that target accepted (222)
+            char push_accept[BUFFER_SIZE];
+            snprintf(push_accept, sizeof(push_accept), "222 Server Push %d %s\r\n", match_id, target_name);
+            send_message(challenger_sock, push_accept);
+
+            // Notify both players that the match has started with assigned colors (320)
+            char push_start[BUFFER_SIZE];
+            snprintf(push_start, sizeof(push_start), "320 Server Push %s %s\r\n", white_user, black_user);
+            send_message(client_sock, push_start);
+            send_message(challenger_sock, push_start);
+        }
         else {
             write_log("UNKNOWN", command, "-ERR");
             send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
@@ -433,6 +810,7 @@ void *handle_client(void *arg) {
     pthread_mutex_lock(&player_mutex);
     if (logged_in_player != NULL) {
         write_log("DISCONNECT", logged_in_player->username, "+OK");
+        clear_player_challenges(logged_in_player->username);
         logged_in_player -> is_logged_in = -1;
         logged_in_player -> is_in_match = 0;
         logged_in_player = NULL;

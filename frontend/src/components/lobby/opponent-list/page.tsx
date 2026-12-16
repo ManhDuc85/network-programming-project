@@ -2,12 +2,7 @@
 
 import { useState } from 'react';
 import styles from './page.module.scss';
-
-export interface Opponent {
-  username: string;
-  rank: number;
-  score: number;
-}
+import { Opponent } from '@/types/chess';
 
 interface OpponentListProps {
   opponents: Opponent[];
