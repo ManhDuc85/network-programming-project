@@ -33,6 +33,14 @@ export async function sendTcpCommand(
     wireMessage = `REGISTER ${args.username} ${args.password}\r\n`;
   } else if (command === 'LOGOUT') {
     wireMessage = `LOGOUT\r\n`;
+  } else if (command === 'GET_PLAYERS') {
+    wireMessage = `GET_PLAYERS\r\n`;
+  } else if (command === 'CHALLENGE' || command === 'SEND_CHALLENGE') {
+    wireMessage = `CHALLENGE ${args.target}\r\n`;
+  } else if (command === 'CHALLENGE_ACCEPT' || command === 'ACCEPT_CHALLENGE') {
+    wireMessage = `CHALLENGE_ACCEPT ${args.challenger || args.from}\r\n`;
+  } else if (command === 'CHALLENGE_REJECT' || command === 'REJECT_CHALLENGE') {
+    wireMessage = `CHALLENGE_REJECT ${args.challenger || args.from}\r\n`;
   } else {
     return { ok: false, error: `Command ${command} not yet implemented on server.` };
   }
@@ -43,7 +51,6 @@ export async function sendTcpCommand(
     return { ok: false, error: 'Connection lost while sending.' };
   }
 
-  // Read the \r\n-terminated response line from server.c
   const buf = Buffer.alloc(5001);
   const bytesRead = Number(cReadLine(sock, buf, buf.length));
   if (bytesRead <= 0) {
@@ -53,10 +60,13 @@ export async function sendTcpCommand(
   }
 
   const rawResponse = buf.subarray(0, bytesRead).toString('utf8');
-  const code = rawResponse.slice(0, 3); // e.g., "100", "101", "112"
+  const code = rawResponse.slice(0, 3);
+
+  // Success response codes
+  const successCodes = ['100', '101', '102', '200', '201', '202', '203', '300', '301'];
 
   return {
-    ok: code === '100' || code === '101' || code === '102',
+    ok: successCodes.includes(code),
     code,
     rawResponse,
   };
