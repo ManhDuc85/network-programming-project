@@ -1,6 +1,6 @@
 'use client';
 
-import { Challenge } from '@/types/chess';
+import { Challenge } from '@shared/types/constants';
 import styles from './page.module.scss';
 
 interface InvitationListProps {
