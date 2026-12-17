@@ -7,6 +7,7 @@ import {
   cCloseConnection,
   activeSockets,
 } from '@/lib/client';
+import { PUSH_CODE, SUCCESS_CODE } from '@shared/types/protocols';
 
 const SERVER_IP = process.env.CHESS_SERVER_IP || '127.0.0.1';
 const SERVER_PORT = Number(process.env.CHESS_SERVER_PORT || 5500);
@@ -43,6 +44,8 @@ export async function sendTcpCommand(
     wireMessage = `CHALLENGE_ACCEPT ${args.challenger || args.from}\r\n`;
   } else if (command === 'CHALLENGE_REJECT' || command === 'REJECT_CHALLENGE') {
     wireMessage = `CHALLENGE_REJECT ${args.challenger || args.from}\r\n`;
+  } else if (command === 'MOVE') {
+    wireMessage = `MOVE ${args.from} ${args.to}\r\n`;
   } else {
     return { ok: false, error: `Command ${command} not yet implemented on server.` };
   }
@@ -64,11 +67,11 @@ export async function sendTcpCommand(
   const rawResponse = buf.subarray(0, bytesRead).toString('utf8');
   const code = rawResponse.slice(0, 3);
 
-  // Success response codes
-  const successCodes = ['100', '101', '102', '200', '201', '202', '203', '204', '300', '301'];
-
   return {
-    ok: successCodes.includes(code),
+    ok: [
+      ...Object.values(SUCCESS_CODE), 
+      ...Object.values(PUSH_CODE)
+    ].some((successCode) => successCode === code),
     code,
     rawResponse,
   };

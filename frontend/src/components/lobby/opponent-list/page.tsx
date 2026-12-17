@@ -2,8 +2,7 @@
 
 import { useState } from 'react';
 import styles from './page.module.scss';
-import { Opponent } from '@/types/chess';
-
+import { Opponent } from '@shared/types/constants';
 interface OpponentListProps {
   opponents: Opponent[];
   currentUser?: string;

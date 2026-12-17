@@ -9,6 +9,8 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <ctype.h>
+#include <stdbool.h>
 
 #define BUFFER_SIZE 5001
 #define MAX_USERNAME_LENGTH 30
@@ -17,6 +19,7 @@
 #define ACCOUNT_FILE "player_list.txt"
 #define LOG_FILE "log.txt"
 #define CHALLENGE_TTL_SEC 600 // 10 minutes
+#define MAX_MOVES 512
 
 typedef struct {
     char challenger[MAX_USERNAME_LENGTH + 2];
@@ -28,17 +31,35 @@ typedef struct player {
     char password[MAX_PASSWORD_LENGTH + 2];
     int score;
     int is_logged_in;
-    int is_in_match;
+    bool is_in_match;
+    int current_matchId;
     ChallengeInvite incoming_challenges[MAX_CHALLENGES];
     int incoming_count;
     struct player *next;
 } player;
+
+typedef struct {
+    char from_to[10];
+} MoveRecord;
+
+typedef struct {
+    char list[MAX_MOVES][5]; // e.g., "e2e4\0" (4 chars + null terminator)
+    int count;
+} MoveList;
+
+typedef struct {
+    char squares[8][8]; // 'P','N','B','R','Q','K' (white), 'p','n','b','r','q','k' (black), '.' (empty)
+} chessboard;
 
 typedef struct match {
     int match_id;
     char white_user[MAX_USERNAME_LENGTH + 2];
     char black_user[MAX_USERNAME_LENGTH + 2];
     int is_white_turn; // 1 = white's turn, 0 = black's turn
+    chessboard currentboard;
+    MoveRecord moves[MAX_MOVES];
+    MoveList valid_moves;
+    int move_count;
     struct match *next;
 } match;
 
@@ -49,7 +70,181 @@ pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
 match *match_list = NULL;
 int next_match_id = 1;
 
-// Create and register a new active match (caller must hold player_mutex)
+// Initialize the starting chessboard
+void init_chessboard(chessboard *board) {
+    const char *start[8] = {
+        "rnbqkbnr",
+        "pppppppp",
+        "........",
+        "........",
+        "........",
+        "........",
+        "PPPPPPPP",
+        "RNBQKBNR"
+    };
+    for (int r = 0; r < 8; r++) {
+        for (int c = 0; c < 8; c++) {
+            board->squares[r][c] = start[r][c];
+        }
+    }
+}
+
+// Find a match by its ID
+match *find_match_by_id(int match_id) {
+    match *curr = match_list;
+    while (curr != NULL) {
+        if (curr->match_id == match_id) {
+            return curr;
+        }
+        curr = curr->next;
+    }
+    return NULL;
+}
+
+// Remove a match from the list and free its memory
+void remove_match(int match_id) {
+    match **pp = &match_list;
+    while (*pp != NULL) {
+        if ((*pp)->match_id == match_id) {
+            match *to_free = *pp;
+            *pp = (*pp)->next;
+            free(to_free);
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+// Record a move in the match's move history
+void record_move(match *m, const char *from, const char *to) {
+    if (m->move_count >= MAX_MOVES) return;
+    MoveRecord *rec = &m->moves[m->move_count];
+    snprintf(rec->from_to, sizeof(rec->from_to), "%s -> %s", from, to);
+    m->move_count++;
+}
+
+// Check if (row, col) is inside the 8x8 board
+int in_bounds(int row, int col) {
+    return row >= 0 && row < 8 && col >= 0 && col < 8;
+}
+
+// Return 1 (White), 0 (Black), or -1 (empty)
+int get_piece_side(char piece) {
+    if (piece == '.') return -1;
+    return (piece >= 'A' && piece <= 'Z') ? 1 : 0;
+}
+
+// Convert (from_row, from_col) -> (to_row, to_col) into "e2e4" and append to MoveList
+void add_move_to_list(MoveList *out, int from_row, int from_col, int to_row, int to_col) {
+    char *slot = out->list[out->count];
+    slot[0] = (char)('a' + from_col);
+    slot[1] = (char)('8' - from_row);
+    slot[2] = (char)('a' + to_col);
+    slot[3] = (char)('8' - to_row);
+    slot[4] = '\0';
+    out->count++;
+}
+
+// Pawn valid moves: 1 step forward, 2 steps from start rank, diagonal captures
+void get_pawn_valid_moves(const chessboard *board, int row, int col, int side, MoveList *out) {
+    int dir = (side == 1) ? -1 : 1;       // White moves up (row decreases), Black moves down
+    int start_row = (side == 1) ? 6 : 1;  // Rank 2 for White, Rank 7 for Black
+
+    // 1. Forward 1 square
+    int one_row = row + dir;
+    if (in_bounds(one_row, col) && board->squares[one_row][col] == '.') {
+        add_move_to_list(out, row, col, one_row, col);
+
+        // 2. Forward 2 squares (only if starting rank and path is clear)
+        int two_row = row + 2 * dir;
+        if (row == start_row && board->squares[two_row][col] == '.') {
+            add_move_to_list(out, row, col, two_row, col);
+        }
+    }
+
+    // 3. Diagonal captures (left and right)
+    int cap_cols[2] = { col - 1, col + 1 };
+    for (int i = 0; i < 2; i++) {
+        int nc = cap_cols[i];
+        if (in_bounds(one_row, nc)) {
+            char target = board->squares[one_row][nc];
+            if (target != '.' && get_piece_side(target) == !side) {
+                add_move_to_list(out, row, col, one_row, nc);
+            }
+        }
+    }
+}
+
+// Dispatch to piece-specific move generator
+void get_valid_moves(const chessboard *board, int row, int col, int side, MoveList *out) {
+    char piece_type = (char)toupper((unsigned char)board->squares[row][col]); // Turn to uppercase
+
+    switch (piece_type) {
+        case 'P':
+            get_pawn_valid_moves(board, row, col, side, out);
+            break;
+        case 'N':
+            // TODO: get_knight_valid_moves(board, row, col, side, out);
+            break;
+        case 'B':
+            // TODO: get_bishop_valid_moves(board, row, col, side, out);
+            break;
+        case 'R':
+            // TODO: get_rook_valid_moves(board, row, col, side, out);
+            break;
+        case 'Q':
+            // TODO: get_queen_valid_moves(board, row, col, side, out);
+            break;
+        case 'K':
+            // TODO: get_king_valid_moves(board, row, col, side, out);
+            break;
+        default:
+            break;
+    }
+}
+
+// Loop through all 64 squares and collect valid moves for is_white_turn
+int get_all_valid_moves(const chessboard *board, int is_white_turn, MoveList *out) {
+    out->count = 0;
+
+    for (int row = 0; row < 8; row++) {
+        for (int col = 0; col < 8; col++) {
+            char piece = board->squares[row][col];
+            if (piece != '.' && get_piece_side(piece) == is_white_turn) {
+                get_valid_moves(board, row, col, is_white_turn, out);
+            }
+        }
+    }
+
+    return out->count;
+}
+
+int is_move_in_list(const MoveList *legal, const char *from, const char *to) {
+    if (strlen(from) != 2 || strlen(to) != 2) {
+        return 0;
+    }
+
+    char target[5] = { from[0], from[1], to[0], to[1], '\0' };
+    for (int i = 0; i < legal->count; i++) {
+        if (strcmp(legal->list[i], target) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Apply a move to the chessboard
+void apply_move_to_board(chessboard *board, const char *from, const char *to) {
+    int from_col = from[0] - 'a';
+    int from_row = 8 - (from[1] - '0');
+    int to_col   = to[0] - 'a';
+    int to_row   = 8 - (to[1] - '0');
+
+    board->squares[to_row][to_col] = board->squares[from_row][from_col];
+    board->squares[from_row][from_col] = '.';
+}
+
+// Create a new active match 
 match *create_match(const char *player1, const char *player2) {
     match *m = malloc(sizeof(match));
 
@@ -63,6 +258,9 @@ match *create_match(const char *player1, const char *player2) {
         strcpy(m->black_user, player1);
     }
     m->is_white_turn = 1;
+    m->move_count = 0;
+    init_chessboard(&m->currentboard);
+    get_all_valid_moves(&m->currentboard, m->is_white_turn, &m->valid_moves);
     m->next = match_list;
     match_list = m;
     return m;
@@ -320,6 +518,7 @@ void load_accounts() {
         new_player -> is_logged_in = -1;
         new_player -> is_in_match = 0;
         new_player -> incoming_count = 0;
+        new_player -> current_matchId = -1;
         new_player -> next = player_list;
         player_list = new_player;
     }
@@ -341,6 +540,8 @@ int register_player(const char *username, const char *password, int score) {
     new_player -> score = score;
     new_player -> is_logged_in = -1;
     new_player -> is_in_match = 0;
+    new_player->incoming_count = 0;
+    new_player->current_matchId = -1;
     new_player -> next = NULL;
 
     FILE *file = fopen(ACCOUNT_FILE, "a");
@@ -485,7 +686,8 @@ void *handle_client(void *arg) {
 
             clear_player_challenges(logged_out_user);
             logged_in_player -> is_logged_in = -1;
-            logged_in_player = NULL;
+            logged_in_player -> is_in_match = 0;
+            logged_in_player -> current_matchId = -1;
             pthread_mutex_unlock(&player_mutex);
 
             write_log("LOGOUT", logged_out_user, "+OK");
@@ -582,6 +784,23 @@ void *handle_client(void *arg) {
                 continue;
             }
 
+            if (target->is_in_match) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE", target_name, "-ERR");
+                send_message(client_sock, "014 Failure Account already in a match\r\n");
+                continue;
+            }
+
+            // Target must be within +/- 10 rank boundary 
+            int my_rank = get_player_rank(logged_in_player);
+            int target_rank = get_player_rank(target);
+            if (abs(my_rank - target_rank) > 10) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE", target_name, "-ERR");
+                send_message(client_sock, "213 Failure Target not in rank range boundary\r\n");
+                continue;
+            }
+
             if (has_challenge_from(target, logged_in_player->username)) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
@@ -626,14 +845,8 @@ void *handle_client(void *arg) {
 
             for (int i = 0; i < logged_in_player->incoming_count; i++) {
                 const char *challenger_name = logged_in_player->incoming_challenges[i].challenger;
-                player *challenger = find_player(challenger_name);
-                if (challenger == NULL) {
-                    continue;
-                }
-
-                char entry[128];
-                snprintf(entry, sizeof(entry), "%s%s",
-                         first ? "" : ";", challenger->username);
+                char entry[MAX_USERNAME_LENGTH + 4];
+                snprintf(entry, sizeof(entry), "%s%s", first ? "" : ";", challenger_name);
 
                 if (strlen(payload) + strlen(entry) < sizeof(payload) - 1) {
                     strcat(payload, entry);
@@ -644,7 +857,7 @@ void *handle_client(void *arg) {
             pthread_mutex_unlock(&player_mutex);
 
             write_log("GET_CHALLENGES", requester, "+OK");
-            snprintf(response, sizeof(response), "200 Success %s\r\n", payload);
+            snprintf(response, sizeof(response), "204 Success %s\r\n", payload);
             send_message(client_sock, response);
         }
 
@@ -740,6 +953,14 @@ void *handle_client(void *arg) {
                 continue;
             }
 
+            // Challenger must still be logged in
+            if (challenger->is_logged_in == -1) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
+                send_message(client_sock, "016 Failure Target not logged in\r\n");
+                continue;
+            }
+
             // Invitation must exist and not be expired
             if (!has_challenge_from(logged_in_player, challenger_name)) {
                 pthread_mutex_unlock(&player_mutex);
@@ -748,14 +969,7 @@ void *handle_client(void *arg) {
                 continue;
             }
 
-            // Challenger must still be online and not in another match
-            if (challenger->is_logged_in == -1) {
-                remove_challenge(logged_in_player, challenger_name);
-                pthread_mutex_unlock(&player_mutex);
-                write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
-                send_message(client_sock, "213 Failure Challenge expired or invalid\r\n");
-                continue;
-            }
+            // Challenger must not in another match
             if (challenger->is_in_match) {
                 remove_challenge(logged_in_player, challenger_name);
                 pthread_mutex_unlock(&player_mutex);
@@ -769,10 +983,11 @@ void *handle_client(void *arg) {
 
             logged_in_player->is_in_match = 1;
             challenger->is_in_match = 1;
+            logged_in_player->current_matchId = new_match->match_id;
+            challenger->current_matchId = new_match->match_id;
             clear_player_challenges(logged_in_player->username);
             clear_player_challenges(challenger->username);
 
-            int match_id = new_match->match_id;
             int challenger_sock = challenger->is_logged_in;
             char target_name[MAX_USERNAME_LENGTH + 1];
             char white_user[MAX_USERNAME_LENGTH + 1];
@@ -786,12 +1001,12 @@ void *handle_client(void *arg) {
             write_log("CHALLENGE_ACCEPT", challenger_name, "+OK");
 
             // Confirm acceptance to target (202)
-            snprintf(response, sizeof(response), "202 Challenge accept successful %d\r\n", match_id);
+            snprintf(response, sizeof(response), "202 Success Challenge accepted %s\r\n", challenger_name);
             send_message(client_sock, response);
 
             // Notify challenger that target accepted (222)
             char push_accept[BUFFER_SIZE];
-            snprintf(push_accept, sizeof(push_accept), "222 Server Push %d %s\r\n", match_id, target_name);
+            snprintf(push_accept, sizeof(push_accept), "222 Server Push %s\r\n", target_name);
             send_message(challenger_sock, push_accept);
 
             // Notify both players that the match has started with assigned colors (320)
@@ -799,6 +1014,86 @@ void *handle_client(void *arg) {
             snprintf(push_start, sizeof(push_start), "320 Server Push %s %s\r\n", white_user, black_user);
             send_message(client_sock, push_start);
             send_message(challenger_sock, push_start);
+        }
+
+        // MOVE
+        else if (strcmp(command, "MOVE") == 0) {
+            char from[8], to[8];
+            int count = sscanf(buffer, "%19s %7s %7s", command, from, to);
+            if (count != 3) {
+                write_log("MOVE", buffer, "-ERR");
+                send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+                continue;
+            }
+
+            pthread_mutex_lock(&player_mutex);
+
+            if (logged_in_player == NULL) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("MOVE", buffer, "-ERR");
+                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                continue;
+            }
+
+            // Client must be in a match
+            if (!logged_in_player->is_in_match) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("MOVE", logged_in_player->username, "-ERR");
+                send_message(client_sock, "015 Failure Match does not exist\r\n");
+                continue;
+            }
+
+            match *m = find_match_by_id(logged_in_player->current_matchId);
+            if (m == NULL) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("MOVE", logged_in_player->username, "-ERR");
+                send_message(client_sock, "015 Failure Match does not exist\r\n");
+                continue;
+            }
+
+            // Check player's turn
+            int is_white_player = (strcmp(logged_in_player->username, m->white_user) == 0);
+            if (is_white_player != m->is_white_turn) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("MOVE", logged_in_player->username, "-ERR");
+                send_message(client_sock, "311 Failure Not player's turn to move\r\n");
+                continue;
+            }
+
+            // Validate against the cached MoveList
+            if (!is_move_in_list(&m->valid_moves, from, to)) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("MOVE", logged_in_player->username, "-ERR");
+                send_message(client_sock, "310 Failure Invalid chess move\r\n");
+                continue;
+            }
+
+            // Apply move to currentboard & record it in m->moves[]
+            apply_move_to_board(&m->currentboard, from, to);
+            record_move(m, from, to);
+
+            // Flip turn and refresh cached valid moves for the next player
+            m->is_white_turn = !m->is_white_turn;
+            get_all_valid_moves(&m->currentboard, m->is_white_turn, &m->valid_moves);
+
+            const char *opponent_name = is_white_player ? m->black_user : m->white_user;
+            player *opponent = find_player(opponent_name);
+            int opponent_sock = (opponent != NULL) ? opponent->is_logged_in : -1;
+
+            char mover_name[MAX_USERNAME_LENGTH + 1];
+            strcpy(mover_name, logged_in_player->username);
+
+            pthread_mutex_unlock(&player_mutex);
+
+            // Reply to mover and push to opponent
+            write_log("MOVE", mover_name, "+OK");
+            send_message(client_sock, "300 Success Move accepted\r\n");
+
+            if (opponent_sock != -1) {
+                char push_msg[BUFFER_SIZE];
+                snprintf(push_msg, sizeof(push_msg), "321 Server Push %s %s\r\n", from, to);
+                send_message(opponent_sock, push_msg);
+            }
         }
         else {
             write_log("UNKNOWN", command, "-ERR");
@@ -813,6 +1108,7 @@ void *handle_client(void *arg) {
         clear_player_challenges(logged_in_player->username);
         logged_in_player -> is_logged_in = -1;
         logged_in_player -> is_in_match = 0;
+        logged_in_player -> current_matchId = -1;
         logged_in_player = NULL;
     }
     pthread_mutex_unlock(&player_mutex);
@@ -863,6 +1159,7 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
     printf("Chess Server running on port %ld\n", port);
+    srand((unsigned int)time(NULL)); // Seed the random number generator
     while (1) {
         struct sockaddr_in client_addr;
         socklen_t client_len = sizeof(client_addr);
