@@ -48,6 +48,7 @@ int send_message(int sock, const char *message) {
     return 0;
 }
 
+// read character by character
 ssize_t read_line(int sock, char *buffer, size_t max_len) {
     size_t count = 0;
     int too_long = 0;
@@ -55,20 +56,30 @@ ssize_t read_line(int sock, char *buffer, size_t max_len) {
     while (1) {
         char ch;
         ssize_t n = recv(sock, &ch, 1, 0);
-        if (n <= 0) return -1;
-        if (ch == '\n') break;
+
+        if (n <= 0) {
+            return -1;
+        }
+        if (ch == '\n') {
+            break;
+        }
 
         if (!too_long) {
-            if (count < max_len - 1) buffer[count++] = ch;
-            else too_long = 1;
+            if (count < max_len - 1) {
+                buffer[count] = ch;
+                count++;
+            } 
+            else {
+                too_long = 1;
+            }
         }
     }
 
     buffer[count] = '\0';
-    if (count > 0 && buffer[count - 1] == '\r') {
-        buffer[count - 1] = '\0';
+    if (too_long) {
+        return -2;
     }
-    return too_long ? -2 : (ssize_t)count;
+    return (ssize_t)count;
 }
 
 void close_connection(int sock) {

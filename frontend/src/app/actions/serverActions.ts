@@ -29,24 +29,33 @@ export async function sendTcpCommand(
 
   let wireMessage = '';
   if (command === 'LOGIN') {
-    wireMessage = `LOGIN ${args.username} ${args.password}\r\n`;
-  } else if (command === 'REGISTER') {
-    wireMessage = `REGISTER ${args.username} ${args.password}\r\n`;
-  } else if (command === 'LOGOUT') {
-    wireMessage = `LOGOUT\r\n`;
-  } else if (command === 'GET_PLAYERS') {
-    wireMessage = `GET_PLAYERS\r\n`;
-  } else if (command === 'GET_CHALLENGES') {
-    wireMessage = `GET_CHALLENGES\r\n`;
-  } else if (command === 'CHALLENGE' || command === 'SEND_CHALLENGE') {
-    wireMessage = `CHALLENGE ${args.target}\r\n`;
-  } else if (command === 'CHALLENGE_ACCEPT' || command === 'ACCEPT_CHALLENGE') {
-    wireMessage = `CHALLENGE_ACCEPT ${args.challenger || args.from}\r\n`;
-  } else if (command === 'CHALLENGE_REJECT' || command === 'REJECT_CHALLENGE') {
-    wireMessage = `CHALLENGE_REJECT ${args.challenger || args.from}\r\n`;
-  } else if (command === 'MOVE') {
-    wireMessage = `MOVE ${args.from} ${args.to}\r\n`;
-  } else {
+    wireMessage = `LOGIN ${args.username} ${args.password}\n`;
+  } 
+  else if (command === 'REGISTER') {
+    wireMessage = `REGISTER ${args.username} ${args.password}\n`;
+  } 
+  else if (command === 'LOGOUT') {
+    wireMessage = `LOGOUT\n`;
+  } 
+  else if (command === 'GET_PLAYERS') {
+    wireMessage = `GET_PLAYERS\n`;
+  } 
+  else if (command === 'GET_CHALLENGES') {
+    wireMessage = `GET_CHALLENGES\n`;
+  } 
+  else if (command === 'CHALLENGE' || command === 'SEND_CHALLENGE') {
+    wireMessage = `CHALLENGE ${args.target}\n`;
+  } 
+  else if (command === 'CHALLENGE_ACCEPT' || command === 'ACCEPT_CHALLENGE') {
+    wireMessage = `CHALLENGE_ACCEPT ${args.challenger || args.from}\n`;
+  } 
+  else if (command === 'CHALLENGE_REJECT' || command === 'REJECT_CHALLENGE') {
+    wireMessage = `CHALLENGE_REJECT ${args.challenger || args.from}\n`;
+  } 
+  else if (command === 'MOVE') {
+    wireMessage = `MOVE ${args.from} ${args.to}\n`;
+  } 
+  else {
     return { ok: false, error: `Command ${command} not yet implemented on server.` };
   }
 
