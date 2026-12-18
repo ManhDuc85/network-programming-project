@@ -313,9 +313,6 @@ ssize_t read_line(int sock, char *buffer, size_t max_len) {
     }
 
     buffer[count] = '\0';
-    if (count > 0 && buffer[count - 1] == '\r') {
-        buffer[count - 1] = '\0';
-    }
     if (too_long) {
         return -2;
     }
@@ -558,7 +555,32 @@ int register_player(const char *username, const char *password, int score) {
     return 1;
 }
 
-/* Handle one connected client */
+int check_input_format(const char *buffer, char *username, char *password) {
+    char input_copy[100];
+    if (strlen(buffer) >= sizeof(input_copy)) {
+        return 0;
+    }
+
+    strcpy(input_copy, buffer);
+    char *saveptr;
+    strtok_r(input_copy, " \t\r\n", &saveptr);
+    char *user = strtok_r(NULL, " \t\r\n", &saveptr);
+    char *pass = strtok_r(NULL, " \t\r\n", &saveptr);
+    char *extra = strtok_r(NULL, " \t\r\n", &saveptr);
+
+    if (user == NULL || pass == NULL || extra != NULL) {
+        return 0;
+    }
+    if (strlen(user) > MAX_USERNAME_LENGTH || strlen(pass) > MAX_PASSWORD_LENGTH) {
+        return 0;
+    }
+
+    strcpy(username, user);
+    strcpy(password, pass);
+    return 1;
+}
+
+// Handle one connected client
 void *handle_client(void *arg) {
     int client_sock = *(int *)arg;
     free(arg);
@@ -587,7 +609,7 @@ void *handle_client(void *arg) {
         char command[20];
         if (sscanf(buffer, "%19s", command) != 1) {
             write_log("UNKNOWN", buffer, "-ERR");
-            send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+            send_message(client_sock, "010 Failure Unknown or invalid command\n");
             continue;
         }
 
@@ -596,10 +618,9 @@ void *handle_client(void *arg) {
             char username[MAX_USERNAME_LENGTH + 1];
             char password[MAX_PASSWORD_LENGTH + 1];
             int score = 500;
-            int count = sscanf(buffer, "%19s %30s %30s", command, username, password);
-            if (count != 3) {
+            if (!check_input_format(buffer, username, password)) {
                 write_log("REGISTER", buffer, "-ERR");
-                send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+                send_message(client_sock, "111 Failure Invalid input format\n");
                 continue;
             }
 
@@ -607,29 +628,27 @@ void *handle_client(void *arg) {
             if (find_player(username) != NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("REGISTER", username, "-ERR");
-                send_message(client_sock, "110 Failure Username already exist\r\n");
+                send_message(client_sock, "110 Failure Username already exist\n");
                 continue;
             }
             if (!register_player(username, password, score)) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("REGISTER", username, "-ERR");
-                send_message(client_sock, "111 Failure Registration failed\r\n");
                 continue;
             }
 
             pthread_mutex_unlock(&player_mutex);
             write_log("REGISTER", username, "+OK");
-            send_message(client_sock, "100 Success Registration successful\r\n");
+            send_message(client_sock, "100 Success Registration successful\n");
         }
 
         // LOGIN
         else if (strcmp(command, "LOGIN") == 0) {
             char username[MAX_USERNAME_LENGTH + 1];
             char password[MAX_PASSWORD_LENGTH + 1];
-            int count = sscanf(buffer, "%19s %30s %30s", command, username, password);
-            if (count != 3) {
+            if (!check_input_format(buffer, username, password)) {
                 write_log("LOGIN", buffer, "-ERR");
-                send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+                send_message(client_sock, "111 Failure Invalid input format\n");
                 continue;
             }
 
@@ -638,25 +657,25 @@ void *handle_client(void *arg) {
             if (curr == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("LOGIN", username, "-ERR");
-                send_message(client_sock, "013 Failure Account does not exist\r\n");
+                send_message(client_sock, "013 Failure Account does not exist\n");
                 continue;
             }
             if (strcmp(curr -> password, password) != 0) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("LOGIN", username, "-ERR");
-                send_message(client_sock, "112 Failure Incorrect password\r\n");
+                send_message(client_sock, "112 Failure Incorrect password\n");
                 continue;
             }
             if (logged_in_player != NULL && curr -> is_logged_in == client_sock) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("LOGIN", username, "-ERR");
-                send_message(client_sock, "012 Failure Account already logged in\r\n");
+                send_message(client_sock, "012 Failure Account already logged in\n");
                 continue;
             }
             if (curr -> is_logged_in != -1 && curr -> is_logged_in != client_sock) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("LOGIN", username, "-ERR");
-                send_message(client_sock, "113 Failure Account already logged in on a different session\r\n");
+                send_message(client_sock, "113 Failure Account already logged in on a different session\n");
                 continue;
             }
 
@@ -667,7 +686,7 @@ void *handle_client(void *arg) {
             pthread_mutex_unlock(&player_mutex);
 
             write_log("LOGIN", username, "+OK");
-            snprintf(response, sizeof(response), "101 Success Login successful %d %d\r\n", score, rank);
+            snprintf(response, sizeof(response), "101 Success Login successful %d %d\n", score, rank);
             send_message(client_sock, response);
         }
 
@@ -677,7 +696,7 @@ void *handle_client(void *arg) {
             if (logged_in_player == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("LOGOUT", "", "-ERR");
-                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                send_message(client_sock, "011 Failure Client not logged in\n");
                 continue;
             }
 
@@ -691,7 +710,7 @@ void *handle_client(void *arg) {
             pthread_mutex_unlock(&player_mutex);
 
             write_log("LOGOUT", logged_out_user, "+OK");
-            send_message(client_sock, "102 Success Logout successful\r\n");
+            send_message(client_sock, "102 Success Logout successful\n");
         }
 
         // GET_PLAYERS
@@ -700,7 +719,7 @@ void *handle_client(void *arg) {
             if (logged_in_player == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("GET_PLAYERS", "", "-ERR");
-                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                send_message(client_sock, "011 Failure Client not logged in\n");
                 continue;
             }
 
@@ -733,7 +752,7 @@ void *handle_client(void *arg) {
             pthread_mutex_unlock(&player_mutex);
 
             write_log("GET_PLAYERS", requester, "+OK");
-            snprintf(response, sizeof(response), "200 Success %s\r\n", payload);
+            snprintf(response, sizeof(response), "200 Success %s\n", payload);
             send_message(client_sock, response);
         }
 
@@ -743,7 +762,7 @@ void *handle_client(void *arg) {
             int count = sscanf(buffer, "%19s %30s", command, target_name);
             if (count != 2) {
                 write_log("CHALLENGE", buffer, "-ERR");
-                send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+                send_message(client_sock, "010 Failure Unknown or invalid command\n");
                 continue;
             }
 
@@ -751,21 +770,21 @@ void *handle_client(void *arg) {
             if (logged_in_player == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
-                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                send_message(client_sock, "011 Failure Client not logged in\n");
                 continue;
             }
 
             if (logged_in_player->is_in_match) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
-                send_message(client_sock, "014 Failure Account already in a match\r\n");
+                send_message(client_sock, "014 Failure Account already in a match\n");
                 continue;
             }
 
             if (strcmp(logged_in_player->username, target_name) == 0) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
-                send_message(client_sock, "211 Failure Client challenged themselves\r\n");
+                send_message(client_sock, "211 Failure Client challenged themselves\n");
                 continue;
             }
 
@@ -773,21 +792,21 @@ void *handle_client(void *arg) {
             if (target == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
-                send_message(client_sock, "013 Failure Account does not exist\r\n");
+                send_message(client_sock, "013 Failure Account does not exist\n");
                 continue;
             }
 
             if (target->is_logged_in == -1) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
-                send_message(client_sock, "016 Failure Target not logged in\r\n");
+                send_message(client_sock, "016 Failure Target not logged in\n");
                 continue;
             }
 
             if (target->is_in_match) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
-                send_message(client_sock, "014 Failure Account already in a match\r\n");
+                send_message(client_sock, "014 Failure Account already in a match\n");
                 continue;
             }
 
@@ -797,14 +816,14 @@ void *handle_client(void *arg) {
             if (abs(my_rank - target_rank) > 10) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
-                send_message(client_sock, "213 Failure Target not in rank range boundary\r\n");
+                send_message(client_sock, "213 Failure Target not in rank range boundary\n");
                 continue;
             }
 
             if (has_challenge_from(target, logged_in_player->username)) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
-                send_message(client_sock, "212 Failure Client already has a pending challenge to target\r\n");
+                send_message(client_sock, "212 Failure Client already has a pending challenge to target\n");
                 continue;
             }
 
@@ -817,10 +836,10 @@ void *handle_client(void *arg) {
             pthread_mutex_unlock(&player_mutex);
 
             write_log("CHALLENGE", target_name, "+OK");
-            send_message(client_sock, "201 Success Challenge sent successful\r\n");
+            send_message(client_sock, "201 Success Challenge sent successful\n");
 
             char push_msg[BUFFER_SIZE];
-            snprintf(push_msg, sizeof(push_msg), "221 Server Push %s\r\n", challenger_name);
+            snprintf(push_msg, sizeof(push_msg), "221 Server Push %s\n", challenger_name);
             send_message(target_sock, push_msg);
         }
 
@@ -830,7 +849,7 @@ void *handle_client(void *arg) {
             if (logged_in_player == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("GET_CHALLENGES", "", "-ERR");
-                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                send_message(client_sock, "011 Failure Client not logged in\n");
                 continue;
             }
 
@@ -857,7 +876,7 @@ void *handle_client(void *arg) {
             pthread_mutex_unlock(&player_mutex);
 
             write_log("GET_CHALLENGES", requester, "+OK");
-            snprintf(response, sizeof(response), "204 Success %s\r\n", payload);
+            snprintf(response, sizeof(response), "204 Success %s\n", payload);
             send_message(client_sock, response);
         }
 
@@ -867,7 +886,7 @@ void *handle_client(void *arg) {
             int count = sscanf(buffer, "%19s %30s", command, challenger_name);
             if (count != 2) {
                 write_log("CHALLENGE_REJECT", buffer, "-ERR");
-                send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+                send_message(client_sock, "010 Failure Unknown or invalid command\n");
                 continue;
             }
 
@@ -877,7 +896,7 @@ void *handle_client(void *arg) {
             if (logged_in_player == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE_REJECT", challenger_name, "-ERR");
-                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                send_message(client_sock, "011 Failure Client not logged in\n");
                 continue;
             }
 
@@ -885,7 +904,7 @@ void *handle_client(void *arg) {
             if (challenger == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE_REJECT", challenger_name, "-ERR");
-                send_message(client_sock, "013 Failure Account does not exist\r\n");
+                send_message(client_sock, "013 Failure Account does not exist\n");
                 continue;
             }
 
@@ -893,7 +912,7 @@ void *handle_client(void *arg) {
             if (!remove_challenge(logged_in_player, challenger_name)) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE_REJECT", challenger_name, "-ERR");
-                send_message(client_sock, "213 Failure Challenge expired or invalid\r\n");
+                send_message(client_sock, "213 Failure Challenge expired or invalid\n");
                 continue;
             }
 
@@ -906,12 +925,12 @@ void *handle_client(void *arg) {
 
             // Confirm to rejecting client (203)
             write_log("CHALLENGE_REJECT", challenger_name, "+OK");
-            send_message(client_sock, "203 Success Challenge reject successful\r\n");
+            send_message(client_sock, "203 Success Challenge reject successful\n");
 
             // Push rejection notice to original challenger if still connected (223)
             if (challenger_sock != -1) {
                 char push_msg[BUFFER_SIZE];
-                snprintf(push_msg, sizeof(push_msg), "223 Server Push %s\r\n", client_name);
+                snprintf(push_msg, sizeof(push_msg), "223 Server Push %s\n", client_name);
                 send_message(challenger_sock, push_msg);
             }
         }
@@ -922,7 +941,7 @@ void *handle_client(void *arg) {
             int count = sscanf(buffer, "%19s %30s", command, challenger_name);
             if (count != 2) {
                 write_log("CHALLENGE_ACCEPT", buffer, "-ERR");
-                send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+                send_message(client_sock, "010 Failure Unknown or invalid command\n");
                 continue;
             }
 
@@ -932,7 +951,7 @@ void *handle_client(void *arg) {
             if (logged_in_player == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
-                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                send_message(client_sock, "011 Failure Client not logged in\n");
                 continue;
             }
 
@@ -940,7 +959,7 @@ void *handle_client(void *arg) {
             if (logged_in_player->is_in_match) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
-                send_message(client_sock, "014 Failure Account already in a match\r\n");
+                send_message(client_sock, "014 Failure Account already in a match\n");
                 continue;
             }
 
@@ -949,7 +968,7 @@ void *handle_client(void *arg) {
             if (challenger == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
-                send_message(client_sock, "013 Failure Account does not exist\r\n");
+                send_message(client_sock, "013 Failure Account does not exist\n");
                 continue;
             }
 
@@ -957,7 +976,7 @@ void *handle_client(void *arg) {
             if (challenger->is_logged_in == -1) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
-                send_message(client_sock, "016 Failure Target not logged in\r\n");
+                send_message(client_sock, "016 Failure Target not logged in\n");
                 continue;
             }
 
@@ -965,7 +984,7 @@ void *handle_client(void *arg) {
             if (!has_challenge_from(logged_in_player, challenger_name)) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
-                send_message(client_sock, "213 Failure Challenge expired or invalid\r\n");
+                send_message(client_sock, "213 Failure Challenge expired or invalid\n");
                 continue;
             }
 
@@ -974,7 +993,7 @@ void *handle_client(void *arg) {
                 remove_challenge(logged_in_player, challenger_name);
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE_ACCEPT", challenger_name, "-ERR");
-                send_message(client_sock, "014 Failure Account already in a match\r\n");
+                send_message(client_sock, "014 Failure Account already in a match\n");
                 continue;
             }
 
@@ -1001,17 +1020,17 @@ void *handle_client(void *arg) {
             write_log("CHALLENGE_ACCEPT", challenger_name, "+OK");
 
             // Confirm acceptance to target (202)
-            snprintf(response, sizeof(response), "202 Success Challenge accepted %s\r\n", challenger_name);
+            snprintf(response, sizeof(response), "202 Success Challenge accepted %s\n", challenger_name);
             send_message(client_sock, response);
 
             // Notify challenger that target accepted (222)
             char push_accept[BUFFER_SIZE];
-            snprintf(push_accept, sizeof(push_accept), "222 Server Push %s\r\n", target_name);
+            snprintf(push_accept, sizeof(push_accept), "222 Server Push %s\n", target_name);
             send_message(challenger_sock, push_accept);
 
             // Notify both players that the match has started with assigned colors (320)
             char push_start[BUFFER_SIZE];
-            snprintf(push_start, sizeof(push_start), "320 Server Push %s %s\r\n", white_user, black_user);
+            snprintf(push_start, sizeof(push_start), "320 Server Push %s %s\n", white_user, black_user);
             send_message(client_sock, push_start);
             send_message(challenger_sock, push_start);
         }
@@ -1022,7 +1041,7 @@ void *handle_client(void *arg) {
             int count = sscanf(buffer, "%19s %7s %7s", command, from, to);
             if (count != 3) {
                 write_log("MOVE", buffer, "-ERR");
-                send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+                send_message(client_sock, "010 Failure Unknown or invalid command\n");
                 continue;
             }
 
@@ -1031,7 +1050,7 @@ void *handle_client(void *arg) {
             if (logged_in_player == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("MOVE", buffer, "-ERR");
-                send_message(client_sock, "011 Failure Client not logged in\r\n");
+                send_message(client_sock, "011 Failure Client not logged in\n");
                 continue;
             }
 
@@ -1039,7 +1058,7 @@ void *handle_client(void *arg) {
             if (!logged_in_player->is_in_match) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("MOVE", logged_in_player->username, "-ERR");
-                send_message(client_sock, "015 Failure Match does not exist\r\n");
+                send_message(client_sock, "015 Failure Match does not exist\n");
                 continue;
             }
 
@@ -1047,7 +1066,7 @@ void *handle_client(void *arg) {
             if (m == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("MOVE", logged_in_player->username, "-ERR");
-                send_message(client_sock, "015 Failure Match does not exist\r\n");
+                send_message(client_sock, "015 Failure Match does not exist\n");
                 continue;
             }
 
@@ -1056,7 +1075,7 @@ void *handle_client(void *arg) {
             if (is_white_player != m->is_white_turn) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("MOVE", logged_in_player->username, "-ERR");
-                send_message(client_sock, "311 Failure Not player's turn to move\r\n");
+                send_message(client_sock, "311 Failure Not player's turn to move\n");
                 continue;
             }
 
@@ -1064,7 +1083,7 @@ void *handle_client(void *arg) {
             if (!is_move_in_list(&m->valid_moves, from, to)) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("MOVE", logged_in_player->username, "-ERR");
-                send_message(client_sock, "310 Failure Invalid chess move\r\n");
+                send_message(client_sock, "310 Failure Invalid chess move\n");
                 continue;
             }
 
@@ -1087,17 +1106,17 @@ void *handle_client(void *arg) {
 
             // Reply to mover and push to opponent
             write_log("MOVE", mover_name, "+OK");
-            send_message(client_sock, "300 Success Move accepted\r\n");
+            send_message(client_sock, "300 Success Move accepted\n");
 
             if (opponent_sock != -1) {
                 char push_msg[BUFFER_SIZE];
-                snprintf(push_msg, sizeof(push_msg), "321 Server Push %s %s\r\n", from, to);
+                snprintf(push_msg, sizeof(push_msg), "321 Server Push %s %s\n", from, to);
                 send_message(opponent_sock, push_msg);
             }
         }
         else {
             write_log("UNKNOWN", command, "-ERR");
-            send_message(client_sock, "010 Failure Unknown or invalid command\r\n");
+            send_message(client_sock, "010 Failure Unknown or invalid command\n");
         }
     }
 
