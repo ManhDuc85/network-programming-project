@@ -7,8 +7,8 @@ const lib = koffi.load(libPath);
 
 // Bind exact C function signatures
 export const cConnectToServer = lib.func('int connect_to_server(const char *server_ip, int server_port)');
-export const cSendMessage = lib.func('int send_message(int sock, const char *message)');
-export const cReadLine = lib.func('intptr_t read_line(int sock, uint8_t *buffer, size_t max_len)');
+export const cSendCommand = lib.func('intptr_t send_command(int sock, const char *message, uint8_t *out_buf, size_t max_len)');
+export const cPopPushMessage = lib.func('intptr_t pop_push_message(int sock, uint8_t *out_buf, size_t max_len)');
 export const cCloseConnection = lib.func('void close_connection(int sock)');
 
 // Store active socket fds per player session ID

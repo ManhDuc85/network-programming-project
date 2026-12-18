@@ -21,6 +21,7 @@ import {
 import styles from './page.module.scss';
 
 interface ChessBoardProps {
+  boardLocked: boolean;
   match: ActiveMatch;
   currentUser: string;
   opponentMove: { from: string; to: string } | null;
@@ -32,6 +33,7 @@ interface ChessBoardProps {
 }
 
 export default function ChessBoard({
+  boardLocked,
   match,
   currentUser,
   opponentMove,
@@ -44,6 +46,7 @@ export default function ChessBoard({
   const [board, setBoard] = useState<BoardState>(INITIAL_BOARD);
   const [turn, setTurn] = useState<ChessSide>(CHESS_SIDE.WHITE);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
+  const [moveToSquare, setMoveToSquare] = useState<Square | null>(null);
   const [lastMove, setLastMove] = useState<{ from: Square; to: Square } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -122,6 +125,7 @@ export default function ChessBoard({
     setLastMove({ from, to });
     setTurn(match.myColor);
     setSelectedSquare(null);
+    setMoveToSquare(null);
   }, [opponentMove, match.myColor]);
 
   useEffect(() => {
@@ -133,10 +137,11 @@ export default function ChessBoard({
     setLastMove({ from, to });
     setTurn(match.myColor === CHESS_SIDE.WHITE ? CHESS_SIDE.BLACK : CHESS_SIDE.WHITE);
     setSelectedSquare(null);
+    setMoveToSquare(null);
   }, [myMove, match.myColor]);
 
   const handleSquareClick = async (square: Square) => {
-    if (!isMyTurn || isSubmitting) return;
+    if (!isMyTurn || isSubmitting || boardLocked) return;
 
     const clickedPiece = board[square];
 
@@ -145,6 +150,7 @@ export default function ChessBoard({
       setSelectedSquare(selectedSquare === square ? null : square);
       return;
     }
+    setMoveToSquare(square);
 
     // Attempt move from selectedSquare -> clicked square
     if (selectedSquare) {
@@ -180,6 +186,7 @@ export default function ChessBoard({
               const piece = board[square];
               const isLight = (FILES.indexOf(file) + RANKS.indexOf(rank)) % 2 === 0;
               const isSelected = selectedSquare === square;
+              const isMoveTo = moveToSquare === square;
               const isLast =
                 lastMove?.from === square || lastMove?.to === square;
 
@@ -191,8 +198,8 @@ export default function ChessBoard({
                   className={`${styles.square} ${
                     isLight ? styles.lightSquare : styles.darkSquare
                   } ${isSelected ? styles.selectedSquare : ''} ${
-                    isLast ? styles.lastMoveSquare : ''
-                  }`}
+                    isMoveTo ? styles.moveToSquare : ''
+                  } ${isLast ? styles.lastMoveSquare : ''}`}
                 >
                   {fIdx === 0 && (
                     <span className={styles.rankLabel}>{rank}</span>

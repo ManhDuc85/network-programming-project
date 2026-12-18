@@ -2,8 +2,8 @@
 
 import {
   cConnectToServer,
-  cSendMessage,
-  cReadLine,
+  cSendCommand,
+  cPopPushMessage,
   cCloseConnection,
   activeSockets,
 } from '@/lib/client';
@@ -50,14 +50,8 @@ export async function sendTcpCommand(
     return { ok: false, error: `Command ${command} not yet implemented on server.` };
   }
 
-  if (cSendMessage(sock, wireMessage) < 0) {
-    cCloseConnection(sock);
-    activeSockets.delete(sessionId);
-    return { ok: false, error: 'Connection lost while sending.' };
-  }
-
   const buf = Buffer.alloc(5001);
-  const bytesRead = Number(cReadLine(sock, buf, buf.length));
+  const bytesRead = Number(cSendCommand(sock, wireMessage, buf, buf.length));
   if (bytesRead <= 0) {
     cCloseConnection(sock);
     activeSockets.delete(sessionId);
@@ -68,11 +62,31 @@ export async function sendTcpCommand(
   const code = rawResponse.slice(0, 3);
 
   return {
-    ok: [
-      ...Object.values(SUCCESS_CODE), 
-      ...Object.values(PUSH_CODE)
-    ].some((successCode) => successCode === code),
+    ok: Object.values(SUCCESS_CODE).some((successCode) => successCode === code),
     code,
     rawResponse,
   };
+}
+
+export async function pollPushMessage(sessionId: string) {
+  const sock = activeSockets.get(sessionId);
+  if (sock === undefined || sock < 0) {
+    return { ok: false, hasPush: false, disconnected: true };
+  }
+
+  const buf = Buffer.alloc(5001);
+  const bytesRead = Number(cPopPushMessage(sock, buf, buf.length));
+
+  if (bytesRead < 0) {
+    cCloseConnection(sock);
+    activeSockets.delete(sessionId);
+    return { ok: false, hasPush: false, disconnected: true };
+  }
+  if (bytesRead === 0) {
+    return { ok: true, hasPush: false };
+  }
+
+  const rawResponse = buf.subarray(0, bytesRead).toString('utf8');
+  const code = rawResponse.slice(0, 3);
+  return { ok: true, hasPush: true, code, rawResponse };
 }
