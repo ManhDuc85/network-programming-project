@@ -52,6 +52,23 @@
   }
 }
 
+.pushBanner {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  padding: 0.75rem;
+  border-radius: 0.25rem;
+  margin-bottom: 1.25rem;
+  background-color: #052e16;
+  border: 1px solid #629924;
+  color: #86efac;
+
+  &.error {
+    background-color: #450a0a;
+    border-color: #cc3333;
+    color: #fca5a5;
+  }
+}
+
 .actions {
   display: flex;
   gap: 1rem;
