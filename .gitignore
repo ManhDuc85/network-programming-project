@@ -10,3 +10,4 @@ frontend/AGENTS.md
 backend/server
 backend/*.so
 backend/*.o
+backend/log.txt
