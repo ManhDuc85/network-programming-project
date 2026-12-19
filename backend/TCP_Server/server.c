@@ -274,7 +274,15 @@ void apply_move_to_board(chessboard *board, const char *from, const char *to) {
     int to_col   = to[0] - 'a';
     int to_row   = 8 - (to[1] - '0');
 
-    board->squares[to_row][to_col] = board->squares[from_row][from_col];
+    char piece = board->squares[from_row][from_col];
+
+    if (piece == 'P' && to_row == 0) {
+        piece = 'Q';
+    } else if (piece == 'p' && to_row == 7) {
+        piece = 'q';
+    }
+
+    board->squares[to_row][to_col] = piece;
     board->squares[from_row][from_col] = '.';
 }
 
