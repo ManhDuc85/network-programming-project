@@ -2,9 +2,15 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { pollPushMessage, sendTcpCommand } from '@/app/actions/serverActions';
-import { ActiveMatch, Challenge, CHESS_SIDE, MatchResult, Opponent } from '@shared/types/constants';
-import { ERROR_CODE, PUSH_CODE, SUCCESS_CODE } from '@shared/types/protocols'
+import { getTcpServerPush, sendTcpCommand } from '@/app/actions/serverActions';
+import {
+  ActiveMatch,
+  Challenge,
+  CHESS_SIDE,
+  MatchResult,
+  Opponent,
+} from '@shared/types/constants';
+import { ERROR_CODE, PUSH_CODE, SUCCESS_CODE } from '@shared/types/protocols';
 import styles from './page.module.scss';
 import OpponentList from '@/components/lobby/opponent-list/page';
 import InvitationList from '@/components/lobby/invitations-list/page';
@@ -30,7 +36,7 @@ export default function HomePage() {
   const [opponentMove, setOpponentMove] = useState<{
     from: string;
     to: string;
-    } | null>(null);
+  } | null>(null);
   const [myMoveValidated, setMyMoveValidated] = useState<{
     from: string;
     to: string;
@@ -40,7 +46,7 @@ export default function HomePage() {
     text: string;
     type: 'success' | 'error';
   } | null>(null);
-  const [pushBanner, setPushBanner] = useState<String | null>(null);
+  const [pushBanner, setPushBanner] = useState<string | null>(null);
 
   useEffect(() => {
     const savedUser = localStorage.getItem('username');
@@ -53,7 +59,7 @@ export default function HomePage() {
   }, [router]);
 
   const downloadMatchLog = (filename: string) => {
-    const a = document.createElement("a");
+    const a = document.createElement('a');
     a.href = `/api/match-log/${encodeURIComponent(filename)}`;
     a.download = filename;
     document.body.appendChild(a);
@@ -61,7 +67,10 @@ export default function HomePage() {
     a.remove();
   };
 
-  const handleCommand = async (command: string, args: Record<string, string> = {}) => {
+  const handleCommand = async (
+    command: string,
+    args: Record<string, string> = {}
+  ) => {
     setStatusBanner(null);
     const res = await sendTcpCommand(getSessionId(), command, args);
 
@@ -70,27 +79,25 @@ export default function HomePage() {
         setMyMoveValidated(null);
         setBoardLocked(false);
         setStatusBanner({
-          text: `Invalid move.`,
+          text: 'Invalid move.',
           type: 'error',
         });
       } else {
         setStatusBanner({
-          text: `${res.rawResponse}.`,
+          text: `${res.rawResponse || res.error || 'Command failed.'}`,
           type: 'error',
         });
       }
     }
     else {
       if (res.code === SUCCESS_CODE.GET_PLAYERS) {
-        // Strip any invisible null bytes (\0) returned by the C buffer
+        // Strip invisible null bytes (\0) returned by the C buffer
         const raw = (res.rawResponse || '').replace(/\0/g, '');
         const payload = raw.replace(/^200\s+Success\s*/, '').trim();
 
         if (!payload) {
           setOpponents([]);
-        } 
-        else {
-          // Use parseInt() instead of Number() so trailing characters never produce NaN
+        } else {
           const parsedList: Opponent[] = payload
             .split(';')
             .map((entry) => {
@@ -105,25 +112,33 @@ export default function HomePage() {
 
           setOpponents(parsedList);
         }
-      }
-      else if (res.code === SUCCESS_CODE.GET_CHALLENGES) {
+
+        setStatusBanner({
+          text: `${res.code} command succeeded.`,
+          type: 'success',
+        });  
+
+      } else if (res.code === SUCCESS_CODE.GET_CHALLENGES) {
         const raw = (res.rawResponse || '').replace(/\0/g, '');
         const payload = raw.replace(/^204\s+Success\s*/, '').trim();
 
         if (!payload) {
           setChallenges([]);
-        } 
-        else {
+        } else {
           const parsedList: Challenge[] = payload
             .split(';')
-            .map((username) => username.trim())
+            .map((u) => u.trim())
             .filter(Boolean)
-            .map((username) => ({ username }));
+            .map((u) => ({ username: u }));
 
           setChallenges(parsedList);
         }
-      }
-      else if (res.code === SUCCESS_CODE.CHALLENGE_ACCEPT) {
+
+        setStatusBanner({
+          text: `${res.code} command succeeded.`,
+          type: 'success',
+        });
+      } else if (res.code === SUCCESS_CODE.CHALLENGE_ACCEPT) {
         const raw = (res.rawResponse || '').replace(/\0/g, '').trim();
         const target = raw.split(/\s+/)[4];
 
@@ -132,13 +147,13 @@ export default function HomePage() {
           text: `Challenge accepted${target ? ` (Opponent: ${target})` : ''}. Starting match...`,
           type: 'success',
         });
-      }
-      else if (res.code === SUCCESS_CODE.MOVE) {
-        setMyMoveValidated({ from: args.from, to: args.to });
+      } else if (res.code === SUCCESS_CODE.MOVE) {
+        if (args.from && args.to) {
+          setMyMoveValidated({ from: args.from, to: args.to });
+        }
         setBoardLocked(false);
         return res.ok;
-      }
-      else {
+      } else {
         setStatusBanner({
           text: `${res.code} command succeeded.`,
           type: 'success',
@@ -147,90 +162,108 @@ export default function HomePage() {
     }
   };
 
-  const handlePushMessage = (code: string, rawResponse: string) => {
+  const handlePushMessage = (code: string | undefined, rawResponse: string) => {
     const raw = (rawResponse || '').replace(/\0/g, '').trim();
+    console.log(raw);
 
     if (code === PUSH_CODE.CHALLENGE_ACCEPTED) {
       const target = raw.split(/\s+/)[3];
       setChallenges([]);
       setPushBanner(`${target || 'Opponent'} accepted your challenge!`);
-    } 
-    else if (code === PUSH_CODE.MATCH_START) {
+    } else if (code === PUSH_CODE.MATCH_START) {
       const [, , , whiteUser, blackUser] = raw.split(/\s+/);
+      if (!whiteUser || !blackUser) return;
+
       setActiveMatch({
         whiteUser,
         blackUser,
         myColor: username === whiteUser ? CHESS_SIDE.WHITE : CHESS_SIDE.BLACK,
       });
+      setOpponentMove(null);
       setMyMoveValidated(null);
       setMatchResult(null);
       setChallenges(null);
       setOpponents(null);
-      setPushBanner(`Match started against ${username === whiteUser ? blackUser : whiteUser}.`);
-    } 
-    else if (code === PUSH_CODE.OPPONENT_MOVE) {
+      setPushBanner(
+        `Match started against ${username === whiteUser ? blackUser : whiteUser}.`
+      );
+    } else if (code === PUSH_CODE.OPPONENT_MOVE) {
       const [, , , from, to] = raw.split(/\s+/);
+      if (!from || !to) return;
+
       setOpponentMove({ from, to });
       setPushBanner(`Opponent moved from ${from} to ${to}.`);
-    }
-    else if (code === PUSH_CODE.MATCH_RESULT) {
-      const [, , , whiteUser, blackUser, result, reason, score, logFile] = raw.split(/\s+/);
+    } else if (code === PUSH_CODE.MATCH_RESULT) {
+      const [, , , whiteUser, blackUser, result, reason, score, logFile] =
+        raw.split(/\s+/);
 
-      // Clear active match state
       setActiveMatch(null);
       setMyMoveValidated(null);
       setOpponentMove(null);
 
-      // Save result so the UI can display who won/reason/score delta
       setMatchResult({
         whiteUser,
         blackUser,
         result,
         reason,
-        score: `${Number(score)}` || '0',
+        score: `${Number(score) || 0}`,
         logFile,
       });
 
       const scoreText = Number(score) > 0 ? ` (${score} pts)` : '';
-      setPushBanner(`${whiteUser}  ${result} by ${reason}${scoreText}.`);
+      setPushBanner(`${whiteUser} ${result} by ${reason}${scoreText}.`);
 
-      // Trigger auto-download via /api/match-log/[filename]
       if (logFile) {
         downloadMatchLog(logFile);
       }
     } else {
-      // Fallback for other pushes (e.g. 221 incoming challenge, 223 rejected, 420 match end)
+      // Fallback for other pushes (e.g. 221 incoming challenge, 223 rejected)
       setPushBanner(raw);
     }
   };
 
-  useEffect(() => {
-    if (!username) return;
-    let cancelled = false;
-    let isPolling = false;
 
-    const interval = setInterval(async () => {
-      if (isPolling) return;
+  // Poll the server-push queue independently from normal TCP responses.
+  useEffect(() => {
+    if (!checkedAuth || !username) {
+      return;
+    }
+
+    let isActive = true;
+    let isPolling = false;
+    const pollServerPush = async () => {
+      if (!isActive || isPolling) {
+        return;
+      }
+
       isPolling = true;
       try {
         // Drain all currently queued pushes in order (e.g., 222 then 320)
-        while (!cancelled) {
-          const res = await pollPushMessage(getSessionId());
-          if (cancelled || res.disconnected || !res.hasPush) break;
-          if (res.code && res.rawResponse) {
-            handlePushMessage(res.code, res.rawResponse);
+        while (isActive) {
+          const res = await getTcpServerPush(getSessionId());
+          if (!isActive || !res.ok || !res.rawResponse) {
+            break;
           }
+          handlePushMessage(res.code, res.rawResponse);
         }
+      } catch (error) {
+        console.error('Error polling server push:', error);
       } finally {
         isPolling = false;
       }
+    };
+
+    void pollServerPush();
+
+    const intervalId = setInterval(() => {
+      void pollServerPush();
     }, 500);
 
     return () => {
-      cancelled = true;
-      clearInterval(interval);
+      isActive = false;
+      clearInterval(intervalId);
     };
-  }, [username]);
+  }, [checkedAuth, username]);
 
   const handleLogout = async () => {
     await sendTcpCommand(getSessionId(), 'LOGOUT');
@@ -241,7 +274,9 @@ export default function HomePage() {
     router.replace('/login');
   };
 
-  if (!checkedAuth || !username) return null;
+  if (!checkedAuth || !username) {
+    return null;
+  }
 
   return (
     <main className={styles.container}>
@@ -252,13 +287,7 @@ export default function HomePage() {
         </button>
       </header>
 
-      {pushBanner && (
-        <p
-          className={`${styles.pushBanner}`}
-        >
-          {pushBanner}
-        </p>
-      )}
+      {pushBanner && <p className={styles.pushBanner}>{pushBanner}</p>}
 
       {statusBanner && (
         <p
@@ -318,7 +347,7 @@ export default function HomePage() {
           myMove={myMoveValidated}
           matchResult={matchResult}
           onSendMove={async (from, to) => {
-             await handleCommand('MOVE', { from, to });
+            await handleCommand('MOVE', { from, to });
           }}
           onResign={async () => {
             await handleCommand('RESIGN');

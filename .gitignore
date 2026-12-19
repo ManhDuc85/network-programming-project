@@ -5,6 +5,7 @@ frontend/out/
 frontend/.env
 frontend/next-env.d.ts
 frontend/AGENTS.md
+frontend/match-log
 
 # Backend
 backend/server
