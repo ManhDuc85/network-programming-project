@@ -55,6 +55,9 @@ typedef struct match {
     int match_id;
     char white_user[MAX_USERNAME_LENGTH + 2];
     char black_user[MAX_USERNAME_LENGTH + 2];
+    char white_ip[INET_ADDRSTRLEN];
+    char black_ip[INET_ADDRSTRLEN];
+    time_t start_time;
     int is_white_turn; // 1 = white's turn, 0 = black's turn
     chessboard currentboard;
     MoveRecord moves[MAX_MOVES];
@@ -69,6 +72,89 @@ pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 match *match_list = NULL;
 int next_match_id = 1;
+
+// split linked list into 2 half
+player *split_list(player *head) {
+    player *slow = head;
+    player *fast = head->next;
+
+    while (fast != NULL && fast->next != NULL) {
+        slow = slow->next;
+        fast = fast->next->next;
+    }
+
+    player *second = slow->next;
+    slow->next = NULL;
+
+    return second;
+}
+
+// merge sorted list
+player *merge_lists(player *a, player *b) {
+    player dummy;
+    player *tail = &dummy;
+
+    while (a != NULL && b != NULL) {
+        if (a -> score >= b -> score) {
+            tail -> next = a;
+            a = a -> next;
+        }
+        else {
+            tail -> next = b;
+            b = b -> next;
+        }
+        tail = tail -> next;
+    }
+
+    if (a != NULL) {
+        tail -> next = a;
+    }
+    else {
+        tail -> next = b;
+    }
+    return dummy.next;
+}
+
+// Recursive Merge Sort
+player *merge_sort(player *head) {
+    if (head == NULL || head->next == NULL) {
+        return head;
+    }
+
+    player *second = split_list(head);
+    head = merge_sort(head);
+    second = merge_sort(second);
+    return merge_lists(head, second);
+}
+
+// Get the IP address of a connected socket
+static void get_socket_ip(int sock, char *out_ip, size_t size) {
+    struct sockaddr_in addr;
+    socklen_t addr_len = sizeof(addr);
+    if (sock >= 0 && getpeername(sock, (struct sockaddr *)&addr, &addr_len) == 0) {
+        if (inet_ntop(AF_INET, &addr.sin_addr, out_ip, size) != NULL) {
+            return;
+        }
+    }
+    snprintf(out_ip, size, "unknown");
+}
+
+// find player
+player *find_player(const char *username) {
+    player *curr = player_list;
+    while (curr != NULL) {
+        if (strcmp(curr -> username, username) == 0) {
+            return curr;
+        }
+        curr = curr -> next;
+    }
+    return NULL;
+}
+
+// Update leaderboard
+void update_leaderboard() {
+    player_list = merge_sort(player_list);
+}
 
 // Initialize the starting chessboard
 void init_chessboard(chessboard *board) {
@@ -87,6 +173,42 @@ void init_chessboard(chessboard *board) {
             board->squares[r][c] = start[r][c];
         }
     }
+}
+
+// Build match log content
+int build_match_log_buffer(const match *m, const char *result, const char *reason,
+                           char *out_buf, size_t out_size) {
+
+    time_t end_time = time(NULL);
+    struct tm start_tm, end_tm;
+    char start_str[32], end_str[32];
+
+    localtime_r(&m->start_time, &start_tm);
+    localtime_r(&end_time, &end_tm);
+    strftime(start_str, sizeof(start_str), "%d/%m/%Y %H:%M:%S", &start_tm);
+    strftime(end_str, sizeof(end_str), "%d/%m/%Y %H:%M:%S", &end_tm);
+    int main_message = snprintf(out_buf, out_size,
+        "Match %d: %s (White, IP: %s) vs %s (Black, IP: %s)\n"
+        "Start Time: %s\n"
+        "End Time: %s\n"
+        "Result: %s (%s)\n\n",
+        m->match_id,
+        m->white_user, m->white_ip,
+        m->black_user, m->black_ip,
+        start_str,
+        end_str,
+        result, reason);
+
+    if (main_message < 0 || (size_t)main_message >= out_size) return -1;
+
+    for (int i = 0; i < m->move_count; i++) {
+        int move_log = snprintf(out_buf + main_message, out_size - (size_t)main_message,
+                               "%d. %s\n", i + 1, m->moves[i].from_to);
+        if (move_log < 0 || (size_t)(main_message + move_log) >= out_size) break;
+        main_message += move_log;
+    }
+
+    return main_message; // Exact byte length to send
 }
 
 // Find a match by its ID
@@ -145,6 +267,17 @@ void add_move_to_list(MoveList *out, int from_row, int from_col, int to_row, int
     out->count++;
 }
 
+// Apply a move to the chessboard
+void apply_move_to_board(chessboard *board, const char *from, const char *to) {
+    int from_col = from[0] - 'a';
+    int from_row = 8 - (from[1] - '0');
+    int to_col   = to[0] - 'a';
+    int to_row   = 8 - (to[1] - '0');
+
+    board->squares[to_row][to_col] = board->squares[from_row][from_col];
+    board->squares[from_row][from_col] = '.';
+}
+
 // Pawn valid moves: 1 step forward, 2 steps from start rank, diagonal captures
 void get_pawn_valid_moves(const chessboard *board, int row, int col, int side, MoveList *out) {
     int dir = (side == 1) ? -1 : 1;       // White moves up (row decreases), Black moves down
@@ -175,6 +308,188 @@ void get_pawn_valid_moves(const chessboard *board, int row, int col, int side, M
     }
 }
 
+// Knight valid moves: L-shaped
+void get_knight_valid_moves(const chessboard *board, int row, int col, int side, MoveList *out) {
+    const int offsets[8][2] = {
+        {-2, -1}, {-2,  1},
+        {-1, -2}, {-1,  2},
+        { 1, -2}, { 1,  2},
+        { 2, -1}, { 2,  1}
+    };
+
+    for (int i = 0; i < 8; i++) {
+        int nr = row + offsets[i][0];
+        int nc = col + offsets[i][1];
+        if (!in_bounds(nr, nc)) continue;
+
+        char target = board->squares[nr][nc];
+        if (target == '.' || get_piece_side(target) == !side) {
+            add_move_to_list(out, row, col, nr, nc);
+        }
+    }
+}
+
+// Sliding pieces moves (Bishop, Rook, Queen): iterate in each direction until blocked
+void get_sliding_valid_moves(const chessboard *board, int row, int col, int side,
+                             const int offsets[][2], int dir_count, MoveList *out) {
+    for (int d = 0; d < dir_count; d++) {
+        int r = row + offsets[d][0];
+        int c = col + offsets[d][1];
+
+        while (in_bounds(r, c)) {
+            char target = board->squares[r][c];
+            if (target == '.') {
+                add_move_to_list(out, row, col, r, c);
+            } else {
+                if (get_piece_side(target) == !side) { // Capture enemy piece
+                    add_move_to_list(out, row, col, r, c);
+                }
+                break; // Blocked by either friendly or enemy piece
+            }
+            r += offsets[d][0];
+            c += offsets[d][1];
+        }
+    }
+}
+
+// Bishop valid moves: diagonals
+void get_bishop_valid_moves(const chessboard *board, int row, int col, int side, MoveList *out) {
+    const int bishop_possible_directions[4][2] = { {-1, -1}, {-1, 1}, {1, -1}, {1, 1} };
+    get_sliding_valid_moves(board, row, col, side, bishop_possible_directions, 4, out);
+}
+
+// Rook valid moves: straight lines
+void get_rook_valid_moves(const chessboard *board, int row, int col, int side, MoveList *out) {
+    const int rook_possible_directions[4][2] = { {-1, 0}, {1, 0}, {0, -1}, {0, 1} };
+    get_sliding_valid_moves(board, row, col, side, rook_possible_directions, 4, out);
+}
+
+// Queen valid moves: diagonals + straight lines
+void get_queen_valid_moves(const chessboard *board, int row, int col, int side, MoveList *out) {
+    const int queen_possible_directions[8][2] = { {-1, -1}, {-1, 1}, {1, -1}, {1, 1}, {-1, 0}, {1, 0}, {0, -1}, {0, 1} };
+    get_sliding_valid_moves(board, row, col, side, queen_possible_directions, 8, out);
+}
+
+// King valid moves: 1 square in any direction
+void get_king_valid_moves(const chessboard *board, int row, int col, int side, MoveList *out) {
+    const int offsets[8][2] = {
+        {-1, -1}, {-1, 0}, {-1, 1},
+        { 0, -1},          { 0, 1},
+        { 1, -1}, { 1, 0}, { 1, 1}
+    };
+
+    for (int i = 0; i < 8; i++) {
+        int nr = row + offsets[i][0];
+        int nc = col + offsets[i][1];
+        if (!in_bounds(nr, nc)) continue;
+
+        char target = board->squares[nr][nc];
+        if (target == '.' || get_piece_side(target) == !side) {
+            add_move_to_list(out, row, col, nr, nc);
+        }
+    }
+}
+
+// Returns 1 if `side`'s King is currently attacked by any enemy piece, 0 otherwise
+int is_king_in_check(const chessboard *board, int side) {
+    char king = (side == 1) ? 'K' : 'k';
+    int kr = -1, kc = -1;
+
+    // Find the King's position
+    for (int r = 0; r < 8; r++) {
+        for (int c = 0; c < 8; c++) {
+            if (board->squares[r][c] == king) {
+                kr = r;
+                kc = c;
+                break;
+            }
+        }
+        if (kr != -1) break;
+    }
+    if (kr == -1) return 0;
+
+    // Enemy piece characters
+    char enemy_pawn   = (side == 1) ? 'p' : 'P';
+    char enemy_knight = (side == 1) ? 'n' : 'N';
+    char enemy_bishop = (side == 1) ? 'b' : 'B';
+    char enemy_rook   = (side == 1) ? 'r' : 'R';
+    char enemy_queen  = (side == 1) ? 'q' : 'Q';
+    char enemy_king   = (side == 1) ? 'k' : 'K';
+
+    // Checkmate by pawn
+    int pawn_row = kr + ((side == 1) ? -1 : 1); // White King is attacked by Black pawns from below; Black King by White pawns from above
+    int pawn_cols[2] = { kc - 1, kc + 1 };
+    for (int i = 0; i < 2; i++) {
+        int pc = pawn_cols[i];
+        if (in_bounds(pawn_row, pc) && board->squares[pawn_row][pc] == enemy_pawn) {
+            return 1;
+        }
+    }
+
+    // Checkmate by knight
+    const int knight_offsets[8][2] = {
+        {-2, -1}, {-2,  1},
+        {-1, -2}, {-1,  2},
+        { 1, -2}, { 1,  2},
+        { 2, -1}, { 2,  1}
+    };
+    for (int i = 0; i < 8; i++) {
+        int nr = kr + knight_offsets[i][0];
+        int nc = kc + knight_offsets[i][1];
+        if (in_bounds(nr, nc) && board->squares[nr][nc] == enemy_knight) {
+            return 1;
+        }
+    }
+
+    // Checkmate by orthogonal sliding pieces (Rook or Queen)
+    const int ortho_directions[4][2] = { {-1, 0}, {1, 0}, {0, -1}, {0, 1} };
+    for (int d = 0; d < 4; d++) {
+        int r = kr + ortho_directions[d][0];
+        int c = kc + ortho_directions[d][1];
+        while (in_bounds(r, c)) {
+            char sq = board->squares[r][c];
+            if (sq != '.') {
+                if (sq == enemy_rook || sq == enemy_queen) return 1;
+                break; // First piece to blocks the way, so no further checking in this direction
+            }
+            r += ortho_directions[d][0];
+            c += ortho_directions[d][1];
+        }
+    }
+
+    // Checkmate by diagonal sliding pieces (Bishop or Queen)
+    const int diag_directions[4][2] = { {-1, -1}, {-1, 1}, {1, -1}, {1, 1} };
+    for (int d = 0; d < 4; d++) {
+        int r = kr + diag_directions[d][0];
+        int c = kc + diag_directions[d][1];
+        while (in_bounds(r, c)) {
+            char sq = board->squares[r][c];
+            if (sq != '.') {
+                if (sq == enemy_bishop || sq == enemy_queen) return 1;
+                break; // First piece blocks the way, so no further checking in this direction
+            }
+            r += diag_directions[d][0];
+            c += diag_directions[d][1];
+        }
+    }
+
+    // Checkmate by adjacent enemy King
+    const int king_offsets[8][2] = {
+        {-1, -1}, {-1, 0}, {-1, 1},
+        { 0, -1},          { 0, 1},
+        { 1, -1}, { 1, 0}, { 1, 1}
+    };
+    for (int i = 0; i < 8; i++) {
+        int nr = kr + king_offsets[i][0];
+        int nc = kc + king_offsets[i][1];
+        if (in_bounds(nr, nc) && board->squares[nr][nc] == enemy_king) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 // Dispatch to piece-specific move generator
 void get_valid_moves(const chessboard *board, int row, int col, int side, MoveList *out) {
     char piece_type = (char)toupper((unsigned char)board->squares[row][col]); // Turn to uppercase
@@ -184,19 +499,19 @@ void get_valid_moves(const chessboard *board, int row, int col, int side, MoveLi
             get_pawn_valid_moves(board, row, col, side, out);
             break;
         case 'N':
-            // TODO: get_knight_valid_moves(board, row, col, side, out);
+            get_knight_valid_moves(board, row, col, side, out);
             break;
         case 'B':
-            // TODO: get_bishop_valid_moves(board, row, col, side, out);
+            get_bishop_valid_moves(board, row, col, side, out);
             break;
         case 'R':
-            // TODO: get_rook_valid_moves(board, row, col, side, out);
+            get_rook_valid_moves(board, row, col, side, out);
             break;
         case 'Q':
-            // TODO: get_queen_valid_moves(board, row, col, side, out);
+            get_queen_valid_moves(board, row, col, side, out);
             break;
         case 'K':
-            // TODO: get_king_valid_moves(board, row, col, side, out);
+            get_king_valid_moves(board, row, col, side, out);
             break;
         default:
             break;
@@ -205,18 +520,90 @@ void get_valid_moves(const chessboard *board, int row, int col, int side, MoveLi
 
 // Loop through all 64 squares and collect valid moves for is_white_turn
 int get_all_valid_moves(const chessboard *board, int is_white_turn, MoveList *out) {
+    MoveList pseudo;
+    pseudo.count = 0;
     out->count = 0;
 
     for (int row = 0; row < 8; row++) {
         for (int col = 0; col < 8; col++) {
             char piece = board->squares[row][col];
             if (piece != '.' && get_piece_side(piece) == is_white_turn) {
-                get_valid_moves(board, row, col, is_white_turn, out);
+                get_valid_moves(board, row, col, is_white_turn, &pseudo);
             }
         }
     }
 
+    // Remove moves that lead to checkmate
+    for (int i = 0; i < pseudo.count; i++) {
+        const char *mv = pseudo.list[i];
+        char from[3] = { mv[0], mv[1], '\0' };
+        char to[3]   = { mv[2], mv[3], '\0' };
+
+        chessboard temp = *board;
+        apply_move_to_board(&temp, from, to);
+
+        if (!is_king_in_check(&temp, is_white_turn)) {
+            strcpy(out->list[out->count], mv);
+            out->count++;
+        }
+    }
+
     return out->count;
+}
+
+// Finalizes a match
+void process_match_termination(
+        match *m,
+        player *winner,
+        player *loser,
+        const char *result_str,
+        const char *reason_str,
+        int score_delta,
+        char *out_push_end,
+        size_t out_size,
+        char *out_log_buf,
+        size_t log_buf_size
+    ){
+    char white_user[MAX_USERNAME_LENGTH + 2];
+    char black_user[MAX_USERNAME_LENGTH + 2];
+    strcpy(white_user, m->white_user);
+    strcpy(black_user, m->black_user);
+
+    char log_filename[64];
+    snprintf(log_filename, sizeof(log_filename), "%d.txt", m->match_id);
+
+    // Update scores if there is a winner
+    if (score_delta > 0 && winner != NULL) {
+        winner->score += score_delta;
+        if (loser != NULL) {
+            loser->score -= score_delta;
+            if (loser->score < 0) loser->score = 0;
+        }
+        update_leaderboard();
+    }
+
+    // Build match log
+    int log_len = build_match_log_buffer(m, result_str, reason_str, out_log_buf, log_buf_size);
+    if (log_len < 0) log_len = 0;
+
+    // Server Push message
+    snprintf(out_push_end, out_size,
+             "420 Server Push %s %s %s %s %d %s",
+             white_user, black_user, result_str, reason_str, score_delta, log_filename);
+
+    // Reset both players' match state
+    player *white_p = find_player(white_user);
+    player *black_p = find_player(black_user);
+    if (white_p != NULL) {
+        white_p->is_in_match = 0;
+        white_p->current_matchId = -1;
+    }
+    if (black_p != NULL) {
+        black_p->is_in_match = 0;
+        black_p->current_matchId = -1;
+    }
+
+    remove_match(m->match_id);
 }
 
 int is_move_in_list(const MoveList *legal, const char *from, const char *to) {
@@ -233,17 +620,6 @@ int is_move_in_list(const MoveList *legal, const char *from, const char *to) {
     return 0;
 }
 
-// Apply a move to the chessboard
-void apply_move_to_board(chessboard *board, const char *from, const char *to) {
-    int from_col = from[0] - 'a';
-    int from_row = 8 - (from[1] - '0');
-    int to_col   = to[0] - 'a';
-    int to_row   = 8 - (to[1] - '0');
-
-    board->squares[to_row][to_col] = board->squares[from_row][from_col];
-    board->squares[from_row][from_col] = '.';
-}
-
 // Create a new active match 
 match *create_match(const char *player1, const char *player2) {
     match *m = malloc(sizeof(match));
@@ -257,6 +633,11 @@ match *create_match(const char *player1, const char *player2) {
         strcpy(m->white_user, player2);
         strcpy(m->black_user, player1);
     }
+    m->start_time = time(NULL);
+    player *white_p = find_player(m->white_user);
+    player *black_p = find_player(m->black_user);
+    get_socket_ip(white_p ? white_p->is_logged_in : -1, m->white_ip, sizeof(m->white_ip));
+    get_socket_ip(black_p ? black_p->is_logged_in : -1, m->black_ip, sizeof(m->black_ip));
     m->is_white_turn = 1;
     m->move_count = 0;
     init_chessboard(&m->currentboard);
@@ -334,16 +715,26 @@ int send_message(int sock, const char *message) {
     return 0;
 }
 
-// find player
-player *find_player(const char *username) {
-    player *curr = player_list;
-    while (curr != NULL) {
-        if (strcmp(curr -> username, username) == 0) {
-            return curr;
-        }
-        curr = curr -> next;
+// Send match result
+void send_match_result_from_memory(int sock, const char *push_header, const char *log_data) {
+    if (sock == -1) return;
+
+    size_t log_len = strlen(log_data);
+
+    // 420 Server Push <white> <black> <result> <reason> <score> <match_id.txt>
+    char header[BUFFER_SIZE];
+    snprintf(header, sizeof(header), "%s\n", push_header);
+    if (send_message(sock, header) < 0) return;
+
+    // Log file byte length
+    char size_line[64];
+    snprintf(size_line, sizeof(size_line), "%zu\n", log_len);
+    if (send_message(sock, size_line) < 0) return;
+
+    // Raw match log bytes
+    if (log_len > 0) {
+        send_message(sock, log_data);
     }
-    return NULL;
 }
 
 // Prune expired challenges from player's incoming list
@@ -428,65 +819,6 @@ int get_player_rank(player *target) {
         curr = curr->next;
     }
     return -1;
-}
-
-// split linked list into 2 half
-player *split_list(player *head) {
-    player *slow = head;
-    player *fast = head->next;
-
-    while (fast != NULL && fast->next != NULL) {
-        slow = slow->next;
-        fast = fast->next->next;
-    }
-
-    player *second = slow->next;
-    slow->next = NULL;
-
-    return second;
-}
-
-// merge sorted list
-player *merge_lists(player *a, player *b) {
-    player dummy;
-    player *tail = &dummy;
-
-    while (a != NULL && b != NULL) {
-        if (a -> score >= b -> score) {
-            tail -> next = a;
-            a = a -> next;
-        }
-        else {
-            tail -> next = b;
-            b = b -> next;
-        }
-        tail = tail -> next;
-    }
-
-    if (a != NULL) {
-        tail -> next = a;
-    }
-    else {
-        tail -> next = b;
-    }
-    return dummy.next;
-}
-
-// Recursive Merge Sort
-player *merge_sort(player *head) {
-    if (head == NULL || head->next == NULL) {
-        return head;
-    }
-
-    player *second = split_list(head);
-    head = merge_sort(head);
-    second = merge_sort(second);
-    return merge_lists(head, second);
-}
-
-/* Update leaderboard */
-void update_leaderboard() {
-    player_list = merge_sort(player_list);
 }
 
 // load account from .txt
@@ -703,14 +1035,50 @@ void *handle_client(void *arg) {
             char logged_out_user[MAX_USERNAME_LENGTH + 1];
             strcpy(logged_out_user, logged_in_player->username);
 
+            int match_ended = 0;
+            int opponent_sock = -1;
+            char push_end[BUFFER_SIZE];
+            char match_log_buf[4096];
+            push_end[0] = '\0';
+            match_log_buf[0] = '\0';
+
+            if (logged_in_player->is_in_match) {
+                match *m = find_match_by_id(logged_in_player->current_matchId);
+                if (m != NULL) {
+                    int is_white_player = (strcmp(logged_in_player->username, m->white_user) == 0);
+                    const char *opponent_name = is_white_player ? m->black_user : m->white_user;
+                    player *opponent = find_player(opponent_name);
+                    opponent_sock = (opponent != NULL) ? opponent->is_logged_in : -1;
+
+                    const char *result_str = is_white_player ? "BLACK_WIN" : "WHITE_WIN";
+                    process_match_termination(
+                        m,
+                        opponent,           // winner
+                        logged_in_player,   // loser
+                        result_str,
+                        "DISCONNECT",
+                        3,
+                        push_end,
+                        sizeof(push_end),
+                        match_log_buf,
+                        sizeof(match_log_buf)
+                    );
+                    match_ended = 1;
+                }
+            }
+
             clear_player_challenges(logged_out_user);
             logged_in_player -> is_logged_in = -1;
             logged_in_player -> is_in_match = 0;
             logged_in_player -> current_matchId = -1;
+            logged_in_player = NULL;
             pthread_mutex_unlock(&player_mutex);
 
             write_log("LOGOUT", logged_out_user, "+OK");
             send_message(client_sock, "102 Success Logout successful\n");
+            if(match_ended && opponent_sock != -1) {
+                send_match_result_from_memory(opponent_sock, push_end, match_log_buf);
+            }
         }
 
         // GET_PLAYERS
@@ -1102,6 +1470,33 @@ void *handle_client(void *arg) {
             char mover_name[MAX_USERNAME_LENGTH + 1];
             strcpy(mover_name, logged_in_player->username);
 
+            // Check for match termination
+            int match_ended = 0;
+            char push_end[BUFFER_SIZE];
+            char match_log_buf[4096];
+            push_end[0] = '\0';
+            match_log_buf[0] = '\0';
+
+            if (m->valid_moves.count == 0) {
+                match_ended = 1;
+                if (is_king_in_check(&m->currentboard, m->is_white_turn)) {
+                    const char *result_str = is_white_player ? "WHITE_WIN" : "BLACK_WIN";
+                    process_match_termination(
+                        m, logged_in_player, opponent,
+                        result_str, "CHECKMATE", 3,
+                        push_end, sizeof(push_end),
+                        match_log_buf, sizeof(match_log_buf)
+                    );
+                } else {
+                    process_match_termination(
+                        m, NULL, NULL,
+                        "DRAW", "STALEMATE", 0,
+                        push_end, sizeof(push_end),
+                        match_log_buf, sizeof(match_log_buf)
+                    );
+                }
+            }
+
             pthread_mutex_unlock(&player_mutex);
 
             // Reply to mover and push to opponent
@@ -1113,6 +1508,81 @@ void *handle_client(void *arg) {
                 snprintf(push_msg, sizeof(push_msg), "321 Server Push %s %s\n", from, to);
                 send_message(opponent_sock, push_msg);
             }
+
+            if (match_ended) {
+                if (client_sock != -1) {
+                    send_match_result_from_memory(client_sock, push_end, match_log_buf);
+                }
+                if (opponent_sock != -1) {
+                    send_match_result_from_memory(opponent_sock, push_end, match_log_buf);
+                }
+            }
+        }
+        // RESIGN
+        else if (strcmp(command, "RESIGN") == 0) {
+            pthread_mutex_lock(&player_mutex);
+
+            if (logged_in_player == NULL) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("RESIGN", buffer, "-ERR");
+                send_message(client_sock, "011 Failure Client not logged in\n");
+                continue;
+            }
+
+            if (!logged_in_player->is_in_match) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("RESIGN", logged_in_player->username, "-ERR");
+                send_message(client_sock, "015 Failure Match does not exist\n");
+                continue;
+            }
+
+            match *m = find_match_by_id(logged_in_player->current_matchId);
+            if (m == NULL) {
+                pthread_mutex_unlock(&player_mutex);
+                write_log("RESIGN", logged_in_player->username, "-ERR");
+                send_message(client_sock, "015 Failure Match does not exist\n");
+                continue;
+            }
+
+            int is_white_player = (strcmp(logged_in_player->username, m->white_user) == 0);
+            const char *opponent_name = is_white_player ? m->black_user : m->white_user;
+            player *opponent = find_player(opponent_name);
+            int opponent_sock = (opponent != NULL) ? opponent->is_logged_in : -1;
+
+            char resigner_name[MAX_USERNAME_LENGTH + 1];
+            strcpy(resigner_name, logged_in_player->username);
+
+            // Opponent wins when the current player resigns
+            const char *result_str = is_white_player ? "BLACK_WIN" : "WHITE_WIN";
+            char push_end[BUFFER_SIZE];
+            char match_log_buf[4096];
+            push_end[0] = '\0';
+            match_log_buf[0] = '\0';
+
+            process_match_termination(
+                m,
+                opponent,           // winner
+                logged_in_player,   // loser
+                result_str,
+                "RESIGN",
+                3,                 // score_delta
+                push_end,
+                sizeof(push_end),
+                match_log_buf,
+                sizeof(match_log_buf)
+            );
+
+            pthread_mutex_unlock(&player_mutex);
+
+            write_log("RESIGN", resigner_name, "+OK");
+            send_message(client_sock, "301 Success Resign accepted\n");
+
+            if (client_sock != -1) {
+                send_match_result_from_memory(client_sock, push_end, match_log_buf);
+            }
+            if (opponent_sock != -1) {
+                send_match_result_from_memory(opponent_sock, push_end, match_log_buf);
+            }
         }
         else {
             write_log("UNKNOWN", command, "-ERR");
@@ -1120,10 +1590,43 @@ void *handle_client(void *arg) {
         }
     }
 
+    int match_ended = 0;
+    int opponent_sock = -1;
+    char push_end[BUFFER_SIZE];
+    char match_log_buf[4096];
+    push_end[0] = '\0';
+    match_log_buf[0] = '\0';
+
     // Client disconnected abruptly
     pthread_mutex_lock(&player_mutex);
     if (logged_in_player != NULL) {
         write_log("DISCONNECT", logged_in_player->username, "+OK");
+
+        if (logged_in_player->is_in_match) {
+            match *m = find_match_by_id(logged_in_player->current_matchId);
+            if (m != NULL) {
+                int is_white_player = (strcmp(logged_in_player->username, m->white_user) == 0);
+                const char *opponent_name = is_white_player ? m->black_user : m->white_user;
+                player *opponent = find_player(opponent_name);
+                opponent_sock = (opponent != NULL) ? opponent->is_logged_in : -1;
+
+                const char *result_str = is_white_player ? "BLACK_WIN" : "WHITE_WIN";
+                process_match_termination(
+                    m,
+                    opponent,           // winner
+                    logged_in_player,   // loser
+                    result_str,
+                    "DISCONNECT",
+                    3,
+                    push_end,
+                    sizeof(push_end),
+                    match_log_buf,
+                    sizeof(match_log_buf)
+                );
+                match_ended = 1;
+            }
+        }
+
         clear_player_challenges(logged_in_player->username);
         logged_in_player -> is_logged_in = -1;
         logged_in_player -> is_in_match = 0;
@@ -1131,6 +1634,10 @@ void *handle_client(void *arg) {
         logged_in_player = NULL;
     }
     pthread_mutex_unlock(&player_mutex);
+
+    if (match_ended && opponent_sock != -1) {
+        send_match_result_from_memory(opponent_sock, push_end, match_log_buf);
+    }
 
     close(client_sock);
     return NULL;

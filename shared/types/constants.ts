@@ -105,5 +105,5 @@ export interface MatchResult {
   result: string;
   reason: string;
   score: string;
-  matchFile: string;
+  logFile: string;
 }

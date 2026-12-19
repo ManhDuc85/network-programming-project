@@ -8,7 +8,7 @@ server: TCP_Server/server.c
 	$(CC) $(CFLAGS) -o server TCP_Server/server.c $(LDFLAGS)
 
 client.so: TCP_Client/client.c
-	$(CC) $(CFLAGS) -shared -fPIC -o client.so TCP_Client/client.c
+	$(CC) $(CFLAGS) -shared -fPIC -o client.so TCP_Client/client.c $(LDFLAGS)
 
 clean:
 	rm -f server client.so
