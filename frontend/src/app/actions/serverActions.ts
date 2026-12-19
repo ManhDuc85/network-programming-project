@@ -123,10 +123,7 @@ export async function sendTcpCommand(
   }
 
   return {
-    ok: [
-      ...Object.values(SUCCESS_CODE),
-      ...Object.values(PUSH_CODE),
-    ].some((successCode) => successCode === code),
+    ok: Object.values(SUCCESS_CODE).some((successCode) => successCode === code),
     code,
     rawResponse,
   };

@@ -1,4 +1,4 @@
-// backend/client_lib.c
+// backend/TCP_Client/client.c
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,6 +115,40 @@ ssize_t read_line(int sock, char *buffer, size_t max_len) {
     return (ssize_t)count;
 }
 
+// Reads exactly `file_size` bytes into `match-log/<base_filename>`.
+static int recv_file_exact(int sock, const char *filename, long file_size) {
+    if (file_size <= 0) return 0;
+
+    const char *base = strrchr(filename, '/');
+    const char *safe_name = (base != NULL) ? base + 1 : filename;
+
+    const char *log_dir = "match-log";
+    mkdir(log_dir, 0755);
+
+    char save_path[256];
+    snprintf(save_path, sizeof(save_path), "%s/%s", log_dir, safe_name);
+
+    FILE *fp = fopen(save_path, "wb");
+    char chunk[1024];
+    long remaining = file_size;
+
+    while (remaining > 0) {
+        size_t to_read = (remaining < (long)sizeof(chunk)) ? (size_t)remaining : sizeof(chunk);
+        ssize_t n = recv(sock, chunk, to_read, 0);
+        if (n <= 0) {
+            if (fp != NULL) fclose(fp);
+            return -1;
+        }
+        if (fp != NULL) {
+            fwrite(chunk, 1, (size_t)n, fp);
+        }
+        remaining -= (long)n;
+    }
+
+    if (fp != NULL) fclose(fp);
+    return 0;
+}
+
 static void enqueue(Queue *queue, const char *message) {
     Message *node = malloc(sizeof(Message));
 
@@ -202,7 +236,8 @@ static int is_success_code(const char *code) {
            strcmp(code, "202") == 0 ||
            strcmp(code, "203") == 0 ||
            strcmp(code, "204") == 0 ||
-           strcmp(code, "300") == 0;
+           strcmp(code, "300") == 0 ||
+           strcmp(code, "301") == 0;
 }
 
 static int is_failure_code(const char *code) {
@@ -246,14 +281,37 @@ static void *receiver_thread_function(void *arg) {
 
         if (bytes_read <= 0) {
             pthread_mutex_lock(&connection->mutex);
-
             connection->running = 0;
-
             pthread_cond_broadcast(&connection->condition);
-
             pthread_mutex_unlock(&connection->mutex);
-
             break;
+        }
+
+        // Drain the size line and raw match log bytes before enqueueing the 420 push notification
+        if (strncmp(buffer, "420 ", 4) == 0) {
+            char filename[128];
+            // 420 Server Push <white> <black> <result> <reason> <score> <match_id.txt>
+            // <file_size>
+            // <raw bytes>
+            if (sscanf(buffer, "420 Server Push %*s %*s %*s %*s %*d %127s", filename) == 1) {
+                char size_line[64];
+                if (read_line(connection->sock, size_line, sizeof(size_line)) <= 0) {
+                    pthread_mutex_lock(&connection->mutex);
+                    connection->running = 0;
+                    pthread_cond_broadcast(&connection->condition);
+                    pthread_mutex_unlock(&connection->mutex);
+                    break;
+                }
+
+                long file_size = strtol(size_line, NULL, 10);
+                if (file_size > 0 && recv_file_exact(connection->sock, filename, file_size) < 0) {
+                    pthread_mutex_lock(&connection->mutex);
+                    connection->running = 0;
+                    pthread_cond_broadcast(&connection->condition);
+                    pthread_mutex_unlock(&connection->mutex);
+                    break;
+                }
+            }
         }
 
         if (strlen(buffer) < 3) {
@@ -261,7 +319,6 @@ static void *receiver_thread_function(void *arg) {
         }
 
         char code[4];
-
         memcpy(code, buffer, 3);
         code[3] = '\0';
 
@@ -269,14 +326,11 @@ static void *receiver_thread_function(void *arg) {
 
         if (is_success_code(code)) {
             enqueue(&connection->success_queue, buffer);
-        } 
-        else if (is_failure_code(code)) {
+        } else if (is_failure_code(code)) {
             enqueue(&connection->failure_queue, buffer);
-        } 
-        else if (is_push_code(code)) {
+        } else if (is_push_code(code)) {
             enqueue(&connection->push_queue, buffer);
-        } 
-        else {
+        } else {
             enqueue(&connection->failure_queue, buffer);
         }
 
