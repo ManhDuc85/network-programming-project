@@ -15,35 +15,42 @@
 #define BUFFER_SIZE 5001
 #define RESPONSE_TIMEOUT 30
 
+// Node structure for holding queued protocol messages
 typedef struct Message {
     char data[BUFFER_SIZE];
     struct Message *next;
 } Message;
 
+// FIFO queue structure for tracking incoming messages
 typedef struct {
     Message *head;
     Message *tail;
 } Queue;
 
+// Represents an active client connection and its background receiver thread
 typedef struct Connection {
     int sock;
     int running;
 
     pthread_t receiver_thread;
 
+    // Separate queues for routing response types
     Queue success_queue;
     Queue failure_queue;
     Queue push_queue;
 
+    // Mutex and condition variable for thread-safe access and waiting
     pthread_mutex_t mutex;
     pthread_cond_t condition;
 
     struct Connection *next;
 } Connection;
 
+// Linked list head and mutex for tracking active connections
 static Connection *connections = NULL;
 static pthread_mutex_t connections_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+// Creates a TCP socket and establishes a connection to the server
 int connect_to_server(const char *server_ip, int server_port) {
     int sock = socket(AF_INET, SOCK_STREAM, 0);
     if (sock < 0) return -1;
@@ -66,6 +73,7 @@ int connect_to_server(const char *server_ip, int server_port) {
     return sock;
 }
 
+// Sends full message buffer over the socket, handling partial writes
 int send_message(int sock, const char *message) {
     size_t total = 0;
     size_t length = strlen(message);
@@ -81,6 +89,7 @@ int send_message(int sock, const char *message) {
     return 0;
 }
 
+// Reads stream byte-by-byte until a newline character is encountered
 ssize_t read_line(int sock, char *buffer, size_t max_len) {
     size_t count = 0;
     int too_long = 0;
@@ -119,6 +128,7 @@ ssize_t read_line(int sock, char *buffer, size_t max_len) {
 static int recv_file_exact(int sock, const char *filename, long file_size) {
     if (file_size <= 0) return 0;
 
+    // Strip directory paths to prevent path traversal
     const char *base = strrchr(filename, '/');
     const char *safe_name = (base != NULL) ? base + 1 : filename;
 
@@ -132,6 +142,7 @@ static int recv_file_exact(int sock, const char *filename, long file_size) {
     char chunk[1024];
     long remaining = file_size;
 
+    // Receive until all specified bytes are written
     while (remaining > 0) {
         size_t to_read = (remaining < (long)sizeof(chunk)) ? (size_t)remaining : sizeof(chunk);
         ssize_t n = recv(sock, chunk, to_read, 0);
@@ -149,6 +160,7 @@ static int recv_file_exact(int sock, const char *filename, long file_size) {
     return 0;
 }
 
+// Adds a message to the end of the queue
 static void enqueue(Queue *queue, const char *message) {
     Message *node = malloc(sizeof(Message));
 
@@ -169,6 +181,7 @@ static void enqueue(Queue *queue, const char *message) {
     }
 }
 
+// Retrieves and removes the front message from the queue
 static int dequeue(Queue *queue, char *buffer, size_t max_len) {
     if (queue->head == NULL) {
         return 0;
@@ -195,6 +208,7 @@ static int dequeue(Queue *queue, char *buffer, size_t max_len) {
     return (int)length;
 }
 
+// Frees all messages in the queue
 static void clear_queue(Queue *queue) {
     Message *current = queue->head;
 
@@ -208,6 +222,7 @@ static void clear_queue(Queue *queue) {
     queue->tail = NULL;
 }
 
+// Finds the connection context matching the socket descriptor
 static Connection *find_connection(int sock) {
     pthread_mutex_lock(&connections_mutex);
 
@@ -227,6 +242,7 @@ static Connection *find_connection(int sock) {
     return NULL;
 }
 
+// Checks if the status code indicates a successful command execution
 static int is_success_code(const char *code) {
     return strcmp(code, "100") == 0 ||
            strcmp(code, "101") == 0 ||
@@ -240,6 +256,7 @@ static int is_success_code(const char *code) {
            strcmp(code, "301") == 0;
 }
 
+// Checks if the status code indicates an error or failure
 static int is_failure_code(const char *code) {
     return strcmp(code, "010") == 0 ||
            strcmp(code, "011") == 0 ||
@@ -259,6 +276,7 @@ static int is_failure_code(const char *code) {
            strcmp(code, "311") == 0;
 }
 
+// Checks if the status code represents an asynchronous server push notification
 static int is_push_code(const char *code) {
     return strcmp(code, "221") == 0 ||
            strcmp(code, "222") == 0 ||
@@ -268,6 +286,7 @@ static int is_push_code(const char *code) {
            strcmp(code, "420") == 0;
 }
 
+// Background thread loop continuously reading server messages and dispatching to queues
 static void *receiver_thread_function(void *arg) {
     Connection *connection = (Connection *)arg;
 
@@ -279,6 +298,7 @@ static void *receiver_thread_function(void *arg) {
             continue;
         }
 
+        // Connection closed or broken
         if (bytes_read <= 0) {
             pthread_mutex_lock(&connection->mutex);
             connection->running = 0;
@@ -318,12 +338,14 @@ static void *receiver_thread_function(void *arg) {
             continue;
         }
 
+        // Extract 3-digit status code prefix
         char code[4];
         memcpy(code, buffer, 3);
         code[3] = '\0';
 
         pthread_mutex_lock(&connection->mutex);
 
+        // Route message to appropriate queue based on code classification
         if (is_success_code(code)) {
             enqueue(&connection->success_queue, buffer);
         } else if (is_failure_code(code)) {
@@ -334,6 +356,7 @@ static void *receiver_thread_function(void *arg) {
             enqueue(&connection->failure_queue, buffer);
         }
 
+        // Signal any thread waiting for a response
         pthread_cond_broadcast(&connection->condition);
 
         pthread_mutex_unlock(&connection->mutex);
@@ -342,6 +365,7 @@ static void *receiver_thread_function(void *arg) {
     return NULL;
 }
 
+// Initializes the connection context and launches the background receiver thread
 int start_receiver(int sock) {
     Connection *connection = calloc(1, sizeof(Connection));
 
@@ -386,6 +410,7 @@ int start_receiver(int sock) {
     return 0;
 }
 
+// Blocks until a command response arrives in success or failure queue, or timeout occurs
 int get_response(int sock, char *buffer, size_t max_len) {
     Connection *connection = find_connection(sock);
 
@@ -393,6 +418,7 @@ int get_response(int sock, char *buffer, size_t max_len) {
         return -1;
     }
 
+    // Set timeout deadline
     struct timespec deadline;
 
     clock_gettime(CLOCK_REALTIME, &deadline);
@@ -400,6 +426,7 @@ int get_response(int sock, char *buffer, size_t max_len) {
 
     pthread_mutex_lock(&connection->mutex);
 
+    // Wait until response arrives or condition timeout
     while (connection->success_queue.head == NULL && connection->failure_queue.head == NULL && connection->running) {
         int result = pthread_cond_timedwait(
             &connection->condition,
@@ -413,6 +440,7 @@ int get_response(int sock, char *buffer, size_t max_len) {
         }
     }
 
+    // Dequeue success response first, otherwise check failure queue
     int result = dequeue(
         &connection->success_queue,
         buffer,
@@ -432,6 +460,7 @@ int get_response(int sock, char *buffer, size_t max_len) {
     return result;
 }
 
+// Non-blocking retrieval of any pending server push notification
 int get_server_push(int sock, char *buffer, size_t max_len) {
     Connection *connection = find_connection(sock);
 
@@ -452,6 +481,7 @@ int get_server_push(int sock, char *buffer, size_t max_len) {
     return result;
 }
 
+// Cleanly tears down connection context, stops receiver thread, and closes socket
 void close_connection(int sock) {
     if (sock < 0) {
         return;
@@ -461,6 +491,7 @@ void close_connection(int sock) {
 
     Connection **current = &connections;
 
+    // Search and unlink from the connection list
     while (*current != NULL) {
         if ((*current)->sock == sock) {
             Connection *connection = *current;
@@ -469,6 +500,7 @@ void close_connection(int sock) {
 
             pthread_mutex_unlock(&connections_mutex);
 
+            // Signal thread to stop
             pthread_mutex_lock(&connection->mutex);
 
             connection->running = 0;
@@ -477,12 +509,14 @@ void close_connection(int sock) {
 
             pthread_mutex_unlock(&connection->mutex);
 
+            // Unblock any pending recv calls on socket
             shutdown(sock, SHUT_RDWR);
 
             pthread_join(connection->receiver_thread, NULL);
 
             close(sock);
 
+            // Free allocated resources
             clear_queue(&connection->success_queue);
             clear_queue(&connection->failure_queue);
             clear_queue(&connection->push_queue);

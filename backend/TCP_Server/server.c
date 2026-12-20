@@ -1,4 +1,4 @@
-// server.c
+// backend/TCP_Server/server.c
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,11 +21,13 @@
 #define CHALLENGE_TTL_SEC 600 // 10 minutes
 #define MAX_MOVES 512
 
+// Structure representing an invitation sent to a player
 typedef struct {
     char challenger[MAX_USERNAME_LENGTH + 2];
     time_t created_at;
 } ChallengeInvite;
 
+// Structure holding registered player account information and session state
 typedef struct player {
     char username[MAX_USERNAME_LENGTH + 2];
     char password[MAX_PASSWORD_LENGTH + 2];
@@ -38,19 +40,23 @@ typedef struct player {
     struct player *next;
 } player;
 
+// Text record of an applied move
 typedef struct {
     char from_to[10];
 } MoveRecord;
 
+// Array of valid chess moves in coordinate notation
 typedef struct {
     char list[MAX_MOVES][5]; // e.g., "e2e4\0" (4 chars + null terminator)
     int count;
 } MoveList;
 
+// 8x8 chessboard matrix
 typedef struct {
     char squares[8][8]; // 'P','N','B','R','Q','K' (white), 'p','n','b','r','q','k' (black), '.' (empty)
 } chessboard;
 
+// Holds active match session details and chessboard state
 typedef struct match {
     int match_id;
     char white_user[MAX_USERNAME_LENGTH + 2];
@@ -66,10 +72,12 @@ typedef struct match {
     struct match *next;
 } match;
 
+// Global player linked list and thread mutexes
 player *player_list = NULL;
 pthread_mutex_t player_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+// Global active match list and ID generator
 match *match_list = NULL;
 int next_match_id = 1;
 
@@ -614,6 +622,7 @@ void process_match_termination(
     remove_match(m->match_id);
 }
 
+// Checks if a given move exists in the generated legal moves list
 int is_move_in_list(const MoveList *legal, const char *from, const char *to) {
     if (strlen(from) != 2 || strlen(to) != 2) {
         return 0;
@@ -895,6 +904,7 @@ int register_player(const char *username, const char *password, int score) {
     return 1;
 }
 
+// Validate input format to ensure exactly username and password are provided
 int check_input_format(const char *buffer, char *username, char *password) {
     char input_copy[100];
     if (strlen(buffer) >= sizeof(input_copy)) {
@@ -930,6 +940,7 @@ void *handle_client(void *arg) {
     player *logged_in_player = NULL;
     printf("Client connected\n");
 
+    // Main communication loop for this connected client
     while (1) {
         ssize_t n = read_line(client_sock, buffer, sizeof(buffer));
         if (n == 0) {
@@ -946,6 +957,7 @@ void *handle_client(void *arg) {
             continue;
         }
 
+        // Parse command name
         char command[20];
         if (sscanf(buffer, "%19s", command) != 1) {
             write_log("UNKNOWN", buffer, "-ERR");
@@ -965,6 +977,7 @@ void *handle_client(void *arg) {
             }
 
             pthread_mutex_lock(&player_mutex);
+            // Ensure username does not already exist
             if (find_player(username) != NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("REGISTER", username, "-ERR");
@@ -994,24 +1007,28 @@ void *handle_client(void *arg) {
 
             pthread_mutex_lock(&player_mutex);
             player *curr = find_player(username);
+            // Check if player exists
             if (curr == NULL) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("LOGIN", username, "-ERR");
                 send_message(client_sock, "013 Failure Account does not exist\n");
                 continue;
             }
+            // Check password match
             if (strcmp(curr -> password, password) != 0) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("LOGIN", username, "-ERR");
                 send_message(client_sock, "112 Failure Incorrect password\n");
                 continue;
             }
+            // Check if client is already logged in on this socket
             if (logged_in_player != NULL && curr -> is_logged_in == client_sock) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("LOGIN", username, "-ERR");
                 send_message(client_sock, "012 Failure Account already logged in\n");
                 continue;
             }
+            // Check if account is active on a different socket
             if (curr -> is_logged_in != -1 && curr -> is_logged_in != client_sock) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("LOGIN", username, "-ERR");
@@ -1019,6 +1036,7 @@ void *handle_client(void *arg) {
                 continue;
             }
 
+            // Assign session and retrieve rank
             curr -> is_logged_in = client_sock;
             logged_in_player = curr;
             int rank = get_player_rank(curr);
@@ -1050,6 +1068,7 @@ void *handle_client(void *arg) {
             push_end[0] = '\0';
             match_log_buf[0] = '\0';
 
+            // Forfeit current match if logging out during active game
             if (logged_in_player->is_in_match) {
                 match *m = find_match_by_id(logged_in_player->current_matchId);
                 if (m != NULL) {
@@ -1075,6 +1094,7 @@ void *handle_client(void *arg) {
                 }
             }
 
+            // Clean up session and active invitations
             clear_player_challenges(logged_out_user);
             logged_in_player -> is_logged_in = -1;
             logged_in_player -> is_in_match = 0;
@@ -1109,6 +1129,7 @@ void *handle_client(void *arg) {
 
             int rank = 1;
             player *curr = player_list;
+            // Iterate leaderboard and find opponents within rank range
             while (curr != NULL) {
                 // 10 ranks up and 10 ranks down (max 21 players total)
                 if ((rank >= my_rank - 10) && (rank <= my_rank + 10)) {
@@ -1150,6 +1171,7 @@ void *handle_client(void *arg) {
                 continue;
             }
 
+            // Cannot send challenge if already playing
             if (logged_in_player->is_in_match) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
@@ -1157,6 +1179,7 @@ void *handle_client(void *arg) {
                 continue;
             }
 
+            // Cannot challenge self
             if (strcmp(logged_in_player->username, target_name) == 0) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
@@ -1164,6 +1187,7 @@ void *handle_client(void *arg) {
                 continue;
             }
 
+            // Target must exist
             player *target = find_player(target_name);
             if (target == NULL) {
                 pthread_mutex_unlock(&player_mutex);
@@ -1172,6 +1196,7 @@ void *handle_client(void *arg) {
                 continue;
             }
 
+            // Target must be online
             if (target->is_logged_in == -1) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
@@ -1179,6 +1204,7 @@ void *handle_client(void *arg) {
                 continue;
             }
 
+            // Target must not be in a match
             if (target->is_in_match) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
@@ -1196,6 +1222,7 @@ void *handle_client(void *arg) {
                 continue;
             }
 
+            // Check if already challenged
             if (has_challenge_from(target, logged_in_player->username)) {
                 pthread_mutex_unlock(&player_mutex);
                 write_log("CHALLENGE", target_name, "-ERR");
@@ -1214,6 +1241,7 @@ void *handle_client(void *arg) {
             write_log("CHALLENGE", target_name, "+OK");
             send_message(client_sock, "201 Success Challenge sent successful\n");
 
+            // Push challenge notification to target
             char push_msg[BUFFER_SIZE];
             snprintf(push_msg, sizeof(push_msg), "221 Server Push %s\n", challenger_name);
             send_message(target_sock, push_msg);
@@ -1229,6 +1257,7 @@ void *handle_client(void *arg) {
                 continue;
             }
 
+            // Discard any expired invitations
             prune_expired_challenges(logged_in_player);
 
             char requester[MAX_USERNAME_LENGTH + 1];
@@ -1238,6 +1267,7 @@ void *handle_client(void *arg) {
             payload[0] = '\0';
             int first = 1;
 
+            // Serialize active incoming challenges
             for (int i = 0; i < logged_in_player->incoming_count; i++) {
                 const char *challenger_name = logged_in_player->incoming_challenges[i].challenger;
                 char entry[MAX_USERNAME_LENGTH + 4];
@@ -1487,6 +1517,7 @@ void *handle_client(void *arg) {
 
             if (m->valid_moves.count == 0) {
                 match_ended = 1;
+                // Checkmate or Stalemate
                 if (is_king_in_check(&m->currentboard, m->is_white_turn)) {
                     const char *result_str = is_white_player ? "WHITE_WIN" : "BLACK_WIN";
                     process_match_termination(
@@ -1517,6 +1548,7 @@ void *handle_client(void *arg) {
                 send_message(opponent_sock, push_msg);
             }
 
+            // Deliver game result and log files if match finished
             if (match_ended) {
                 if (client_sock != -1) {
                     send_match_result_from_memory(client_sock, push_end, match_log_buf);
@@ -1610,6 +1642,7 @@ void *handle_client(void *arg) {
     if (logged_in_player != NULL) {
         write_log("DISCONNECT", logged_in_player->username, "+OK");
 
+        // Award opponent win if disconnect happened during an ongoing match
         if (logged_in_player->is_in_match) {
             match *m = find_match_by_id(logged_in_player->current_matchId);
             if (m != NULL) {
@@ -1635,6 +1668,7 @@ void *handle_client(void *arg) {
             }
         }
 
+        // Clear challenges and session state
         clear_player_challenges(logged_in_player->username);
         logged_in_player -> is_logged_in = -1;
         logged_in_player -> is_in_match = 0;
@@ -1643,6 +1677,7 @@ void *handle_client(void *arg) {
     }
     pthread_mutex_unlock(&player_mutex);
 
+    // Notify opponent if game ended due to disconnection
     if (match_ended && opponent_sock != -1) {
         send_match_result_from_memory(opponent_sock, push_end, match_log_buf);
     }
@@ -1658,6 +1693,7 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
 
+    // Parse listening port argument
     char *endptr;
     long port = strtol(argv[1], &endptr, 10);
     if (endptr == argv[1] || *endptr != '\0' || port <= 0 || port > 65535) {
@@ -1665,28 +1701,34 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
 
+    // Load registered accounts into memory
     load_accounts();
+    // Create server listening socket
     int server_sock = socket(AF_INET, SOCK_STREAM, 0);
     if (server_sock < 0) {
         perror("Socket creation failed");
         return EXIT_FAILURE;
     }
 
+    // Allow socket reuse
     int opt = 1;
     setsockopt(server_sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
+    // Configure server address
     struct sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
     server_addr.sin_addr.s_addr = INADDR_ANY;
     server_addr.sin_port = htons(port);
 
+    // Bind socket to port
     if (bind(server_sock, (struct sockaddr *)&server_addr, sizeof(server_addr)) < 0) {
         perror("Bind failed");
         close(server_sock);
         return EXIT_FAILURE;
     }
 
+    // Start listening for incoming connections
     if (listen(server_sock, 10) < 0) {
         perror("Listen failed");
         close(server_sock);
@@ -1694,6 +1736,7 @@ int main(int argc, char *argv[]) {
     }
     printf("Chess Server running on port %ld\n", port);
     srand((unsigned int)time(NULL)); // Seed the random number generator
+    // Accept connection loop
     while (1) {
         struct sockaddr_in client_addr;
         socklen_t client_len = sizeof(client_addr);
@@ -1704,6 +1747,7 @@ int main(int argc, char *argv[]) {
             continue;
         }
 
+        // Allocate socket descriptor copy for client worker thread
         int *new_sock = malloc(sizeof(int));
         if (new_sock == NULL) {
             close(client_sock);
@@ -1712,6 +1756,7 @@ int main(int argc, char *argv[]) {
 
         *new_sock = client_sock;
         pthread_t thread_id;
+        // Spawn detached thread to handle the client connection
         if (pthread_create(&thread_id, NULL, handle_client, new_sock) != 0) {
             perror("Thread creation failed");
             free(new_sock);
